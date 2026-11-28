@@ -1,0 +1,166 @@
+[
+  {
+    "command": [
+      "cargo",
+      "fmt",
+      "--all",
+      "--",
+      "--check"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "check",
+      "--locked",
+      "--all-targets"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "--workspace",
+      "--locked"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "--all-targets"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "clippy",
+      "--workspace",
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "clippy",
+      "--locked",
+      "--all-targets",
+      "--all-features",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "doc",
+      "--locked",
+      "--no-deps"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {
+      "RUSTDOCFLAGS": "-D warnings"
+    }
+  },
+  {
+    "command": [
+      "cargo",
+      "build",
+      "--locked",
+      "--release"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "bash",
+      "scripts/qa_cli_linux.sh",
+      "/home/gduval/dev/gotoo_vid2txt/target/release/gotoo-vid2txt"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "bash",
+      "scripts/qa_captions_linux.sh",
+      "/home/gduval/dev/gotoo_vid2txt/target/release/gotoo-vid2txt"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "python3",
+      "scripts/qa_mcp.py",
+      "--binary",
+      "target/release/gotoo-vid2txt-mcp",
+      "--proof",
+      "/tmp/vid2txt-mcp-final-fixture-proof.json"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "/tmp/vid2txt-tools/bin/mdbook",
+      "build"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "cargo",
+      "bench",
+      "--locked",
+      "--bench",
+      "serialization",
+      "--bench",
+      "config"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  },
+  {
+    "command": [
+      "git",
+      "diff",
+      "--check"
+    ],
+    "result": "PASS",
+    "exit_code": 0,
+    "environment": {}
+  }
+]

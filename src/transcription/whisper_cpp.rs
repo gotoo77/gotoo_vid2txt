@@ -14,6 +14,15 @@ pub struct WhisperCppCli {
 
 impl WhisperCppCli {
     fn command(&self, audio: &Path, language: &str, scratch: &Path) -> Command {
+        self.command_format(audio, language, scratch, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn json_command(&self, audio: &Path, language: &str, scratch: &Path) -> Command {
+        self.command_format(audio, language, scratch, true)
+    }
+
+    fn command_format(&self, audio: &Path, language: &str, scratch: &Path, json: bool) -> Command {
         let prefix = scratch.join("transcript");
         let mut cmd = Command::new(&self.executable);
         cmd.arg("--model")
@@ -22,10 +31,16 @@ impl WhisperCppCli {
             .arg(audio)
             .arg("--language")
             .arg(language)
-            .arg("--output-txt")
+            .arg(if json {
+                "--output-json"
+            } else {
+                "--output-txt"
+            })
             .arg("--output-file")
-            .arg(prefix)
-            .arg("--no-timestamps");
+            .arg(prefix);
+        if !json {
+            cmd.arg("--no-timestamps");
+        }
         cmd
     }
 }

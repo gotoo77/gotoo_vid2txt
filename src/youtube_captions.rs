@@ -25,17 +25,17 @@ pub fn is_youtube_url(url: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Manual,
     Automatic,
 }
 
-struct Track {
-    kind: Kind,
-    code: String,
+pub(crate) struct Track {
+    pub(crate) kind: Kind,
+    pub(crate) code: String,
 }
 
-fn select_track(info: &Value, requested: &str) -> Result<Option<Track>> {
+pub(crate) fn select_track(info: &Value, requested: &str) -> Result<Option<Track>> {
     let original = info.get("language").and_then(Value::as_str);
     let requested = if requested == "auto" {
         let Some(language) = original else {
@@ -97,7 +97,25 @@ fn select_track(info: &Value, requested: &str) -> Result<Option<Track>> {
     Ok(None)
 }
 
-fn parse_json3(bytes: &[u8], kind: Kind, language: &str) -> Result<Transcript> {
+pub(crate) fn parse_json3(bytes: &[u8], kind: Kind, language: &str) -> Result<Transcript> {
+    parse_json3_policy(bytes, kind, language, true)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_json3_preserving_cues(
+    bytes: &[u8],
+    kind: Kind,
+    language: &str,
+) -> Result<Transcript> {
+    parse_json3_policy(bytes, kind, language, false)
+}
+
+fn parse_json3_policy(
+    bytes: &[u8],
+    kind: Kind,
+    language: &str,
+    deduplicate: bool,
+) -> Result<Transcript> {
     let json: Value = serde_json::from_slice(bytes)?;
     let events = json
         .get("events")
@@ -114,13 +132,16 @@ fn parse_json3(bytes: &[u8], kind: Kind, language: &str) -> Result<Transcript> {
             .filter_map(|seg| seg.get("utf8").and_then(Value::as_str))
             .collect::<String>();
         let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.is_empty() || line == previous {
+        if line.is_empty() || (deduplicate && line == previous) {
             continue;
         }
-        let remainder = line
-            .strip_prefix(&previous)
-            .filter(|s| s.starts_with(' '))
-            .unwrap_or(&line);
+        let remainder = if deduplicate {
+            line.strip_prefix(&previous)
+                .filter(|s| s.starts_with(' '))
+                .unwrap_or(&line)
+        } else {
+            &line
+        };
         let text = remainder.trim().to_owned();
         previous = line;
         if text.is_empty() {

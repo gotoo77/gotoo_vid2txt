@@ -11,7 +11,7 @@ pub struct YtDlp {
 }
 
 impl YtDlp {
-    fn command(&self, url: &str, scratch: &Path) -> Command {
+    pub(crate) fn command(&self, url: &str, scratch: &Path) -> Command {
         let template = scratch.join("source.%(ext)s");
         let mut cmd = Command::new(&self.executable);
         cmd.arg("--ignore-config")

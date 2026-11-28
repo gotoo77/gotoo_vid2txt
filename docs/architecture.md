@@ -1,7 +1,7 @@
 # Architecture : pipeline Rust configurable
 
 ```text
-  CLI                Rust library API         [futur MCP stdio]
+  CLI                Rust library API         MCP stdio Linux/WSL
    |                        |                          |
    +-------------------- Pipeline ---------------------+
                             |
@@ -47,7 +47,9 @@
 - Décodage + normalisation restent volontairement groupés sous `AudioDecoder` ; une séparation future requiert un consommateur concret et un test de capacité.
 - Le WAV natif est un chemin strict zéro-transcode réservé au PCM 16 kHz mono canonique. Il ne traite pas les vidéos MP4/MKV.
 - `Transcript.segments` reste vide pour Whisper.cpp CLI TXT. Pas de SRT/VTT tant que des timestamps fiables ne sont pas disponibles.
-- Pas d'annulation, timeout robuste, quotas disque/temps, streaming, SSRF sandbox ou serveur MCP.
+- Le pipeline synchrone CLI ne fournit pas d'annulation ni de quotas. Le binaire
+  MCP utilise une orchestration supervisée séparée et partage les constructeurs
+  et parseurs métier ; [garanties et limites exactes](mcp.md), sans sandbox OS générale.
 - La paire WAV + TXT/JSON n'est pas une transaction atomique ; `--force` n'est pas une garantie totale contre les courses ou coupures brutales.
 
 ## Décision : un seul crate

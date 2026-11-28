@@ -12,6 +12,11 @@ L'utilisateur choisit explicitement la source, les chemins et les programmes ext
 
 ## MCP : le niveau de confiance change
 
+Le prototype stdio Linux/WSL est désormais implémenté. Ses garanties effectives,
+tests de confinement, limites de confiance et quotas sont documentés dans
+[Vid2txt-MCP v0.1](mcp.md). Les ressources de la CLI décrites plus haut restent
+distinctes ; les restrictions du serveur ne sont pas une sandbox système.
+
 Un agent peut fournir des paramètres contenant des textes non fiables (prompt injection dans métadonnées/transcriptions) et déclencher un téléchargement ou une lecture locale.
 
 Pour un premier MCP `stdio` local, prévoir :

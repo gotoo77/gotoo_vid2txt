@@ -39,6 +39,7 @@ pub struct Transcript {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(target_os = "linux", derive(schemars::JsonSchema))]
 pub struct Segment {
     pub start_ms: u64,
     pub end_ms: u64,

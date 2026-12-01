@@ -1,0 +1,417 @@
+#[cfg(target_os = "linux")]
+mod linux {
+    use axum::{
+        extract::{DefaultBodyLimit, Request, State},
+        http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+        middleware::{self, Next},
+        response::{Html, IntoResponse, Response},
+        routing::{get, post},
+        Json, Router,
+    };
+    use clap::Parser;
+    use nix::{
+        sys::signal::{killpg, Signal},
+        unistd::Pid,
+    };
+    use serde::{Deserialize, Serialize};
+    use std::{
+        fs::File,
+        io::Read,
+        os::unix::{fs::PermissionsExt, process::CommandExt},
+        path::PathBuf,
+        process::{Command, Stdio},
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+    use url::Url;
+
+    const PORT: u16 = 8780;
+    const MAX_TEXT: u64 = 4 * 1024 * 1024;
+    const TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+    #[derive(Parser, Debug)]
+    #[command(about = "Local-only web UI for gotoo-vid2txt (Linux/WSL)")]
+    struct Settings {
+        #[arg(long)]
+        cli_bin: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        yt_dlp_bin: Option<PathBuf>,
+        #[arg(long)]
+        ffmpeg_bin: Option<PathBuf>,
+        #[arg(long)]
+        whisper_bin: Option<PathBuf>,
+        #[arg(long)]
+        model: Option<PathBuf>,
+    }
+
+    #[derive(Clone, Copy, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Mode {
+        Auto,
+        Youtube,
+        Whisper,
+    }
+
+    impl Mode {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Auto => "auto",
+                Self::Youtube => "youtube",
+                Self::Whisper => "whisper",
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Submission {
+        url: String,
+        language: String,
+        mode: Mode,
+    }
+
+    #[derive(Clone, Serialize)]
+    #[serde(tag = "state", rename_all = "snake_case")]
+    enum JobStatus {
+        Idle,
+        Running,
+        Done { text: String, elapsed_ms: u64 },
+        Failed { message: &'static str },
+    }
+
+    struct App {
+        settings: Settings,
+        cli: PathBuf,
+        status: Mutex<JobStatus>,
+    }
+
+    fn canonical_url(raw: &str) -> Option<String> {
+        let u = Url::parse(raw.trim()).ok()?;
+        if u.scheme() != "https"
+            || !u.username().is_empty()
+            || u.password().is_some()
+            || u.port().is_some()
+        {
+            return None;
+        }
+        let id = match (u.host_str()?, u.path()) {
+            ("youtube.com" | "www.youtube.com" | "m.youtube.com", "/watch") => {
+                let mut ids = u.query_pairs().filter(|(k, _)| k == "v");
+                let id = ids.next()?.1.into_owned();
+                if ids.next().is_some() {
+                    return None;
+                }
+                id
+            }
+            ("youtu.be", path) => path.strip_prefix('/')?.to_owned(),
+            ("youtube.com" | "www.youtube.com" | "m.youtube.com", path) => {
+                path.strip_prefix("/shorts/")?.to_owned()
+            }
+            _ => return None,
+        };
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        Some(format!("https://www.youtube.com/watch?v={id}"))
+    }
+
+    fn valid_language(lang: &str) -> bool {
+        matches!(lang, "auto" | "fr" | "en" | "es" | "de" | "it" | "pt")
+    }
+
+    fn trusted_host(host: &str) -> bool {
+        matches!(host, "localhost:8780" | "127.0.0.1:8780")
+    }
+
+    fn trusted_origin(host: &str, origin: Option<&str>) -> bool {
+        trusted_host(host) && origin.is_some_and(|o| o == format!("http://{host}"))
+    }
+
+    async fn local_only(req: Request, next: Next) -> Response {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if !trusted_host(host) || (req.method() == Method::POST && !trusted_origin(host, origin)) {
+            return (StatusCode::FORBIDDEN, "Origine locale requise").into_response();
+        }
+        let mut response = next.run(req).await;
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        response
+    }
+
+    async fn start(State(app): State<Arc<App>>, Json(req): Json<Submission>) -> Response {
+        let Some(url) = canonical_url(&req.url) else {
+            return (StatusCode::BAD_REQUEST, "URL YouTube HTTPS invalide").into_response();
+        };
+        if !valid_language(&req.language) {
+            return (StatusCode::BAD_REQUEST, "Langue non prise en charge").into_response();
+        }
+        {
+            let mut status = app.status.lock().expect("job status");
+            if matches!(*status, JobStatus::Running) {
+                return (StatusCode::CONFLICT, "Un traitement est deja en cours").into_response();
+            }
+            *status = JobStatus::Running;
+        }
+        tokio::spawn(async move {
+            let result = run(&app, &req, &url).await;
+            *app.status.lock().expect("job status") = result;
+        });
+        StatusCode::ACCEPTED.into_response()
+    }
+
+    async fn status(State(app): State<Arc<App>>) -> Json<JobStatus> {
+        Json(app.status.lock().expect("job status").clone())
+    }
+
+    // The local operator controls CLI/config paths. The browser never supplies them.
+    fn command(app: &App, req: &Submission, url: &str, output: &std::path::Path) -> Command {
+        let mut cmd = Command::new(&app.cli);
+        cmd.args(["transcribe", url, "--source", "yt-dlp", "--exporter", "txt"])
+            .args([
+                "--language",
+                &req.language,
+                "--transcript-source",
+                req.mode.as_str(),
+            ])
+            .arg("--output")
+            .arg(output);
+        for (flag, path) in [
+            ("--config", &app.settings.config),
+            ("--yt-dlp-bin", &app.settings.yt_dlp_bin),
+            ("--ffmpeg-bin", &app.settings.ffmpeg_bin),
+            ("--whisper-bin", &app.settings.whisper_bin),
+            ("--model", &app.settings.model),
+        ] {
+            if let Some(path) = path {
+                cmd.arg(flag).arg(path);
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        cmd
+    }
+
+    struct Group(Option<i32>);
+    impl Group {
+        fn stop(&mut self) {
+            if let Some(pid) = self.0.take() {
+                let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+    }
+    impl Drop for Group {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn failure(message: &'static str) -> JobStatus {
+        JobStatus::Failed { message }
+    }
+
+    async fn run(app: &App, req: &Submission, url: &str) -> JobStatus {
+        let started = Instant::now();
+        let mut builder = tempfile::Builder::new();
+        builder
+            .prefix("gotoo-vid2txt-web-")
+            .permissions(std::fs::Permissions::from_mode(0o700));
+        let Ok(dir) = builder.tempdir() else {
+            return failure("Impossible de creer un espace temporaire prive.");
+        };
+        let output = dir.path().join("transcript.txt");
+        let mut cmd = tokio::process::Command::from(command(app, req, url, &output));
+        cmd.kill_on_drop(true);
+        let Ok(mut child) = cmd.spawn() else {
+            return failure("Impossible de demarrer la CLI. Verifier son chemin.");
+        };
+        let mut group = Group(child.id().and_then(|id| i32::try_from(id).ok()));
+        match tokio::time::timeout(TIMEOUT, child.wait()).await {
+            Ok(Ok(s)) if s.success() => group.stop(),
+            Ok(_) => {
+                group.stop();
+                let _ = child.wait().await;
+                return failure("La CLI a echoue. Verifier le modele, les outils et la video avec la CLI doctor.");
+            }
+            Err(_) => {
+                group.stop();
+                let _ = child.kill().await;
+                return failure("Delai maximal de 30 minutes depasse.");
+            }
+        }
+        let Ok(meta) = output.symlink_metadata() else {
+            return failure("Transcription absente.");
+        };
+        if !meta.is_file() || meta.len() > MAX_TEXT {
+            return failure("Transcription invalide ou trop volumineuse (4 Mio maximum).");
+        }
+        let mut text = String::new();
+        if File::open(&output)
+            .and_then(|f| f.take(MAX_TEXT + 1).read_to_string(&mut text))
+            .is_err()
+            || text.len() as u64 > MAX_TEXT
+        {
+            return failure("Impossible de lire la transcription.");
+        }
+        JobStatus::Done {
+            text,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn asset(content_type: &'static str, body: &'static str) -> (HeaderMap, &'static str) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        (headers, body)
+    }
+
+    pub async fn serve() -> gotoo_vid2txt::Result<()> {
+        let settings = Settings::parse();
+        let cli = match &settings.cli_bin {
+            Some(path) => path.canonicalize()?,
+            None => std::env::current_exe()?.with_file_name("gotoo-vid2txt"),
+        };
+        if !cli.is_file() {
+            return Err("CLI introuvable : compiler les deux binaires ou passer --cli-bin".into());
+        }
+        let state = Arc::new(App {
+            settings,
+            cli,
+            status: Mutex::new(JobStatus::Idle),
+        });
+        let router = Router::new()
+            .route(
+                "/",
+                get(|| async { Html(include_str!("../../web/index.html")) }),
+            )
+            .route(
+                "/app.js",
+                get(|| async {
+                    asset(
+                        "text/javascript; charset=utf-8",
+                        include_str!("../../web/app.js"),
+                    )
+                }),
+            )
+            .route(
+                "/style.css",
+                get(|| async {
+                    asset(
+                        "text/css; charset=utf-8",
+                        include_str!("../../web/style.css"),
+                    )
+                }),
+            )
+            .route("/api/status", get(status))
+            .route("/api/transcribe", post(start))
+            .layer(DefaultBodyLimit::max(4096))
+            .layer(middleware::from_fn(local_only))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
+        println!("gotoo_vid2txt Web : http://127.0.0.1:{PORT}");
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_canonical_youtube_video_urls() {
+            let expected = "https://www.youtube.com/watch?v=7Yx_7byZiFU";
+            for raw in [
+                expected,
+                "https://youtu.be/7Yx_7byZiFU?si=ignored",
+                "https://youtube.com/shorts/7Yx_7byZiFU",
+            ] {
+                assert_eq!(canonical_url(raw).as_deref(), Some(expected));
+            }
+            for raw in [
+                "file:///etc/passwd",
+                "https://127.0.0.1/",
+                "https://youtube.com.evil.test/watch?v=7Yx_7byZiFU",
+                "https://user@youtube.com/watch?v=7Yx_7byZiFU",
+                "https://youtube.com:8080/watch?v=7Yx_7byZiFU",
+                "https://youtube.com/watch?v=7Yx_7byZiFU&v=aaaaaaaaaaa",
+                "https://youtu.be/7Yx_7byZiFU/other",
+                "http://youtube.com/watch?v=7Yx_7byZiFU",
+            ] {
+                assert_eq!(canonical_url(raw), None, "{raw}");
+            }
+        }
+
+        #[test]
+        fn origin_must_match_local_host() {
+            assert!(trusted_origin(
+                "localhost:8780",
+                Some("http://localhost:8780")
+            ));
+            assert!(!trusted_origin("localhost:8780", None));
+            assert!(!trusted_origin("localhost:8780", Some("https://evil.test")));
+            assert!(!trusted_origin(
+                "evil.test:8780",
+                Some("http://evil.test:8780")
+            ));
+            assert!(!trusted_origin(
+                "localhost:8780",
+                Some("http://127.0.0.1:8780")
+            ));
+        }
+
+        #[test]
+        fn rejects_unknown_request_fields_and_modes() {
+            assert!(serde_json::from_str::<Submission>(
+                r#"{"url":"x","language":"fr","mode":"bad"}"#
+            )
+            .is_err());
+            assert!(serde_json::from_str::<Submission>(
+                r#"{"url":"x","language":"fr","mode":"whisper","output":"/etc/passwd"}"#
+            )
+            .is_err());
+            assert!(!valid_language("--help"));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::main]
+async fn main() {
+    if let Err(error) = linux::serve().await {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("gotoo-vid2txt-web is currently supported only on Linux/WSL.");
+    std::process::exit(1);
+}

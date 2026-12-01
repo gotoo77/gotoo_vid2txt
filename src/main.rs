@@ -4,7 +4,7 @@ use gotoo_vid2txt::{
     domain::{Job, Source},
     export::{Exporter, Json, PlainText},
     output::{write_transcript, OutputTargets},
-    pipeline::StageTimings,
+    pipeline::{emit_web_stage, StageTimings},
     registry::{build, validate_source},
     youtube_captions::{is_youtube_url, try_transcript},
     Result,
@@ -240,9 +240,11 @@ fn transcribe(args: TranscribeArgs) -> Result<()> {
             .collect();
         let targets = OutputTargets::prepare(&output, None, args.force, &protected)?;
         let started = Instant::now();
+        emit_web_stage("captions");
         if let Some(transcript) =
             try_transcript(&config.backends.yt_dlp.binary, &args.input, &args.language)?
         {
+            emit_web_stage("export");
             let bytes = match p.exporter {
                 ExportBackend::Txt => PlainText.render(&transcript)?,
                 ExportBackend::Json => Json.render(&transcript)?,

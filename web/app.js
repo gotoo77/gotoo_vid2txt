@@ -1,11 +1,20 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const labels = {
+  preparation: 'Préparation',
+  captions: 'Recherche des sous-titres',
+  acquisition: 'Acquisition YouTube',
+  normalization: 'Normalisation audio',
+  whisper: 'Transcription Whisper',
+  export: 'Export de la transcription'
+};
 let busy = false;
 let pollTimer;
+let epoch = 0;
+let jobId = 0;
 function controls(running) {
   busy = running;
   for (const id of ['url', 'mode', 'language', 'start']) $(id).disabled = running;
-  $('progress').hidden = !running;
 }
 function showStatus(message, error = false) {
   $('status').textContent = message;
@@ -16,52 +25,137 @@ function result(text = '', metrics = '') {
   $('metrics').textContent = metrics;
   $('copy').disabled = $('save').disabled = !text;
 }
-async function refresh() {
+function clock(ms) {
+  const seconds = Math.floor(ms / 1000);
+  return String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+}
+function duration(ms) { return (ms / 1000).toFixed(1) + ' s'; }
+function addStage(stage, status, time = '') {
+  const li = document.createElement('li');
+  li.className = 'stage-' + status;
+  const icon = document.createElement('span');
+  icon.className = 'stage-icon';
+  icon.textContent = {done: '✓', active: '●', pending: '○', failed: '!', cancelled: '■'}[status];
+  const name = document.createElement('span');
+  name.textContent = labels[stage] || stage;
+  const elapsed = document.createElement('span');
+  elapsed.className = 'stage-time';
+  elapsed.textContent = time;
+  li.append(icon, name, elapsed);
+  $('stages').append(li);
+}
+function renderMonitor(s) {
+  const running = s.state === 'running';
+  $('monitor').hidden = s.state === 'idle';
+  $('connection').textContent = running ? (s.cancelling ? 'Annulation demandée' : 'Serveur joignable') :
+    ({done: 'Terminé', failed: 'Échec', cancelled: 'Annulé'}[s.state] || '');
+  $('elapsed').textContent = clock(s.elapsed_ms);
+  $('backend').textContent = s.cuda ? 'CUDA confirmé' : 'Non confirmé';
+  $('cancel').disabled = !running || s.cancelling;
+  jobId = s.job_id;
+  $('stages').replaceChildren();
+  for (const item of s.history) addStage(item.stage, 'done', duration(item.duration_ms));
+  if (s.state !== 'idle') {
+    addStage(s.stage, running ? 'active' : s.state === 'done' ? 'done' : s.state, duration(s.stage_elapsed_ms));
+  }
+  if (running) {
+    const planned = s.mode === 'youtube' || (s.stage === 'captions' && s.mode === 'auto')
+      ? ['captions', 'export']
+      : [...(s.mode === 'auto' ? ['captions'] : []), 'acquisition', 'normalization', 'whisper', 'export'];
+    const seen = new Set([...s.history.map(item => item.stage), s.stage]);
+    if (s.stage !== 'export') {
+      for (const stage of planned) if (!seen.has(stage)) addStage(stage, 'pending', 'En attente');
+    }
+  }
+  $('stage-progress').hidden = !running;
+  $('progress-label').textContent = labels[s.stage] || 'Traitement';
+  $('percent').textContent = s.percent === null ? '' : s.percent + ' %';
+  if (s.percent === null) $('progress').removeAttribute('value');
+  else { $('progress').max = 100; $('progress').value = s.percent; }
+  const age = s.elapsed_ms - (s.last_activity_ms ?? 0);
+  $('activity').textContent = s.last_activity_ms === null ? 'Aucun événement reçu depuis le démarrage.' :
+    'Dernière progression observée : il y a ' + Math.floor(age / 1000) + ' s.';
+  if (age >= 30000) $('activity').textContent += ' Pas de progression récente ; blocage non confirmé.';
+  $('activity').classList.toggle('warning', age >= 30000);
+  const logs = s.history.map(item => clock(item.at_ms) + ' · ' + labels[item.stage] + ' terminée');
+  if (s.state !== 'idle') logs.push(clock(s.elapsed_ms - s.stage_elapsed_ms) + ' · ' + labels[s.stage] + ' démarrée');
+  if (s.cuda) logs.push('Backend CUDA détecté dans les diagnostics Whisper');
+  if (s.percent !== null) logs.push(clock(s.last_activity_ms ?? 0) + ' · Whisper : ' + s.percent + ' %');
+  if (!running && s.state !== 'idle') logs.push(clock(s.elapsed_ms) + ' · ' + ({done: 'Terminé', failed: 'Échec', cancelled: 'Annulé'}[s.state]));
+  $('journal').textContent = logs.join('\n');
+}
+function invalidate() {
+  clearTimeout(pollTimer);
+  return ++epoch;
+}
+async function refresh(token = epoch) {
   clearTimeout(pollTimer);
   try {
-    const response = await fetch('/api/status', {cache: 'no-store'});
+    const response = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
     if (!response.ok) throw new Error('Serveur inaccessible');
     const s = await response.json();
+    if (token !== epoch) return;
+    renderMonitor(s);
     controls(s.state === 'running');
     if (s.state === 'running') {
       result();
-      showStatus('Traitement en cours (acquisition, audio, transcription ou export)…');
-      pollTimer = setTimeout(refresh, 800);
+      showStatus(s.cancelling ? 'Annulation en cours…' : 'Traitement en cours.');
+      pollTimer = setTimeout(() => refresh(token), 600);
     } else if (s.state === 'done') {
       result(s.text, `${(s.elapsed_ms / 1000).toFixed(1)} s · ${s.text.length} caractères`);
       showStatus('Transcription terminée.');
     } else if (s.state === 'failed') {
       result();
-      showStatus(s.message, true);
+      showStatus(s.message + ' Étape : ' + (labels[s.stage] || s.stage), true);
+    } else if (s.state === 'cancelled') {
+      result();
+      showStatus('Traitement annulé.');
     } else {
       showStatus('Prêt.');
     }
   } catch {
-    controls(busy);
-    showStatus('Connexion au serveur interrompue. Nouvelle tentative…', true);
-    pollTimer = setTimeout(refresh, 2000);
+    if (token !== epoch) return;
+    controls(true);
+    $('cancel').disabled = true;
+    $('connection').textContent = 'Connexion perdue';
+    showStatus('Connexion au serveur interrompue ; état du traitement inconnu. Nouvelle tentative…', true);
+    pollTimer = setTimeout(() => refresh(token), 2000);
   }
 }
 $('form').addEventListener('submit', async event => {
   event.preventDefault();
   if (busy) return;
+  const token = invalidate();
   const request = {url: $('url').value, mode: $('mode').value, language: $('language').value};
   controls(true);
   $('feedback').textContent = '';
+  $('cancel').disabled = true;
+  showStatus('Démarrage…');
   try {
-    const response = await fetch('/api/transcribe', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)});
-    if (response.status === 409) { await refresh(); return; }
+    const response = await fetch('/api/transcribe', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request), signal: AbortSignal.timeout(5000)});
+    if (response.status === 409) { await refresh(token); return; }
     if (!response.ok) {
       controls(false);
       showStatus(await response.text(), true);
       return;
     }
     result();
-    await refresh();
+    await refresh(token);
   } catch {
-    // The request may have been accepted before the connection failed.
-    await refresh();
+    await refresh(token);
   }
+});
+$('cancel').addEventListener('click', async () => {
+  if (!busy || $('cancel').disabled) return;
+  const token = invalidate();
+  $('cancel').disabled = true;
+  showStatus('Demande d’annulation…');
+  try {
+    await fetch('/api/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({job_id: jobId}), signal: AbortSignal.timeout(5000)});
+  } catch {
+    // The server may have received the cancellation before the connection failed.
+  }
+  await refresh(token);
 });
 $('copy').addEventListener('click', async () => {
   try {

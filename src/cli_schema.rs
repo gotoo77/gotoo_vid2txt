@@ -56,8 +56,7 @@ fn describe_command(command: &Command) -> crate::Result<Value> {
         let scalar = matches!(arg.get_action(), ArgAction::Set)
             && range.min_values() == 1
             && range.max_values() == 1;
-        let switch = matches!(arg.get_action(), ArgAction::SetTrue)
-            && range.max_values() == 0;
+        let switch = matches!(arg.get_action(), ArgAction::SetTrue) && range.max_values() == 0;
         if !scalar && !switch {
             return Err(format!("unsupported CLI argument shape: {}", arg.get_id()).into());
         }
@@ -154,7 +153,10 @@ mod tests {
             .get_subcommands()
             .filter(|cmd| !matches!(cmd.get_name(), "schema" | "help"))
         {
-            let entry = commands.iter().find(|v| v["name"] == cmd.get_name()).unwrap();
+            let entry = commands
+                .iter()
+                .find(|v| v["name"] == cmd.get_name())
+                .unwrap();
             let count = cmd
                 .get_arguments()
                 .filter(|arg| !matches!(arg.get_id().as_str(), "help" | "version"))
@@ -168,10 +170,16 @@ mod tests {
         let transcribe = commands.iter().find(|v| v["name"] == "transcribe").unwrap();
         let options = transcribe["options"].as_array().unwrap();
         let format = options.iter().find(|v| v["name"] == "--exporter").unwrap();
-        assert_eq!(format["arguments"][0]["acceptedValues"], json!(["txt", "json"]));
+        assert_eq!(
+            format["arguments"][0]["acceptedValues"],
+            json!(["txt", "json"])
+        );
         assert_eq!(format["aliases"], json!(["--format"]));
         let language = options.iter().find(|v| v["name"] == "--language").unwrap();
-        assert_eq!(language["metadata"][0]["value"]["defaults"], json!(["auto"]));
+        assert_eq!(
+            language["metadata"][0]["value"]["defaults"],
+            json!(["auto"])
+        );
     }
 
     #[test]

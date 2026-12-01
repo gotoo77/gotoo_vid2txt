@@ -62,7 +62,11 @@ impl Transcriber for WhisperCppCli {
     }
 
     fn transcribe(&self, audio: &Path, language: &str, scratch: &Path) -> Result<Transcript> {
-        let status = self.command(audio, language, scratch).status()?;
+        let mut cmd = self.command(audio, language, scratch);
+        if crate::pipeline::web_events_enabled() {
+            cmd.arg("--print-progress");
+        }
+        let status = cmd.status()?;
         if !status.success() {
             return Err(format!("whisper.cpp transcription failed ({status})").into());
         }

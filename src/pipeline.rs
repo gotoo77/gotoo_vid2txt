@@ -13,6 +13,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Opt-in local Web progress protocol. Ordinary CLI and MCP output is unchanged.
+pub fn web_events_enabled() -> bool {
+    std::env::var_os("GOTOO_VID2TXT_WEB_EVENTS").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Emit a fixed stage marker, never media metadata or transcript text.
+pub fn emit_web_stage(stage: &str) {
+    if web_events_enabled() {
+        eprintln!("GOTOO_WEB_STAGE {stage}");
+    }
+}
+
 // Do not rely on the caller's umask: tempfile defaults to 0o777 for directories.
 fn private_workspace() -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
@@ -85,15 +97,18 @@ impl<A: Acquisition, D: AudioDecoder, T: Transcriber, E: Exporter> Pipeline<A, D
         let started = Instant::now();
         let scratch = private_workspace()?;
         let start = Instant::now();
+        emit_web_stage("acquisition");
         let input = self.acquisition.acquire(&job.source, scratch.path())?;
         let acquisition = start.elapsed();
 
         let wav = scratch.path().join("normalized.wav");
         let start = Instant::now();
+        emit_web_stage("normalization");
         self.decoder.normalize(&input, &wav)?;
         let decoding = start.elapsed();
 
         let start = Instant::now();
+        emit_web_stage("whisper");
         let transcript = self
             .transcriber
             .transcribe(&wav, &job.language, scratch.path())?;
@@ -102,6 +117,7 @@ impl<A: Acquisition, D: AudioDecoder, T: Transcriber, E: Exporter> Pipeline<A, D
             return Err("transcriber returned an incompatible result".into());
         }
         let start = Instant::now();
+        emit_web_stage("export");
         let bytes = self.exporter.render(&transcript)?;
         write_outputs(&bytes, &wav, &outputs)?;
         let publication = start.elapsed();

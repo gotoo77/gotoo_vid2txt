@@ -23,6 +23,8 @@ mod linux {
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
+    use tokio::io::AsyncReadExt;
+    use tokio_util::sync::CancellationToken;
     use url::Url;
 
     const PORT: u16 = 8780;
@@ -77,14 +79,161 @@ mod linux {
     enum JobStatus {
         Idle,
         Running,
-        Done { text: String, elapsed_ms: u64 },
+        Done { text: String },
         Failed { message: &'static str },
+        Cancelled,
+    }
+
+    #[derive(Clone, Serialize)]
+    struct StageRecord {
+        stage: &'static str,
+        duration_ms: u64,
+        at_ms: u64,
+    }
+
+    #[derive(Serialize)]
+    struct Snapshot {
+        #[serde(flatten)]
+        status: JobStatus,
+        job_id: u64,
+        mode: &'static str,
+        stage: &'static str,
+        elapsed_ms: u64,
+        stage_elapsed_ms: u64,
+        last_activity_ms: Option<u64>,
+        history: Vec<StageRecord>,
+        percent: Option<u8>,
+        cuda: bool,
+        cancelling: bool,
+    }
+
+    struct Job {
+        status: JobStatus,
+        id: u64,
+        mode: &'static str,
+        started: Instant,
+        stage_started: Instant,
+        last_activity: Option<Instant>,
+        finished: Option<Instant>,
+        stage: &'static str,
+        history: Vec<StageRecord>,
+        percent: Option<u8>,
+        cuda: bool,
+        cancel: CancellationToken,
+    }
+
+    fn millis(duration: Duration) -> u64 {
+        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Event {
+        Stage(&'static str),
+        Progress(u8),
+        Cuda,
+    }
+
+    fn parse_event(line: &[u8]) -> Option<Event> {
+        let line = std::str::from_utf8(line).ok()?.trim();
+        if let Some(stage) = line.strip_prefix("GOTOO_WEB_STAGE ") {
+            return Some(Event::Stage(match stage {
+                "captions" => "captions",
+                "acquisition" => "acquisition",
+                "normalization" => "normalization",
+                "whisper" => "whisper",
+                "export" => "export",
+                _ => return None,
+            }));
+        }
+        if let Some(value) = line.strip_prefix("whisper_print_progress_callback: progress =") {
+            let percent = value.trim().strip_suffix('%')?.trim().parse::<u8>().ok()?;
+            return (percent <= 100).then_some(Event::Progress(percent));
+        }
+        if let Some(device) = line
+            .strip_prefix("whisper_backend_init_gpu: using CUDA")
+            .and_then(|v| v.strip_suffix(" backend"))
+        {
+            return device.parse::<u8>().ok().map(|_| Event::Cuda);
+        }
+        None
+    }
+
+    impl Job {
+        fn new(id: u64, mode: &'static str) -> Self {
+            let now = Instant::now();
+            Self {
+                status: JobStatus::Running,
+                id,
+                mode,
+                started: now,
+                stage_started: now,
+                last_activity: None,
+                finished: None,
+                stage: "preparation",
+                history: Vec::new(),
+                percent: None,
+                cuda: false,
+                cancel: CancellationToken::new(),
+            }
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            let now = self.finished.unwrap_or_else(Instant::now);
+            Snapshot {
+                status: self.status.clone(),
+                job_id: self.id,
+                mode: self.mode,
+                stage: self.stage,
+                elapsed_ms: millis(now.duration_since(self.started)),
+                stage_elapsed_ms: millis(now.duration_since(self.stage_started)),
+                last_activity_ms: self
+                    .last_activity
+                    .map(|t| millis(t.duration_since(self.started))),
+                history: self.history.clone(),
+                percent: self.percent,
+                cuda: self.cuda,
+                cancelling: matches!(self.status, JobStatus::Running) && self.cancel.is_cancelled(),
+            }
+        }
+
+        fn observe(&mut self, event: Event) {
+            let now = Instant::now();
+            match event {
+                Event::Stage(next)
+                    if matches!(
+                        (self.stage, next),
+                        ("preparation", "captions" | "acquisition")
+                            | ("captions", "acquisition" | "export")
+                            | ("acquisition", "normalization")
+                            | ("normalization", "whisper")
+                            | ("whisper", "export")
+                    ) =>
+                {
+                    self.history.push(StageRecord {
+                        stage: self.stage,
+                        duration_ms: millis(now.duration_since(self.stage_started)),
+                        at_ms: millis(now.duration_since(self.started)),
+                    });
+                    self.stage = next;
+                    self.stage_started = now;
+                    self.percent = None;
+                }
+                Event::Progress(value)
+                    if self.stage == "whisper" && self.percent.is_none_or(|old| value > old) =>
+                {
+                    self.percent = Some(value);
+                }
+                Event::Cuda if self.stage == "whisper" && !self.cuda => self.cuda = true,
+                _ => return,
+            }
+            self.last_activity = Some(now);
+        }
     }
 
     struct App {
         settings: Settings,
         cli: PathBuf,
-        status: Mutex<JobStatus>,
+        status: Mutex<Job>,
     }
 
     fn canonical_url(raw: &str) -> Option<String> {
@@ -167,22 +316,76 @@ mod linux {
         if !valid_language(&req.language) {
             return (StatusCode::BAD_REQUEST, "Langue non prise en charge").into_response();
         }
-        {
-            let mut status = app.status.lock().expect("job status");
-            if matches!(*status, JobStatus::Running) {
+        let (id, cancel) = {
+            let mut job = app.status.lock().expect("job status");
+            if matches!(job.status, JobStatus::Running) {
                 return (StatusCode::CONFLICT, "Un traitement est deja en cours").into_response();
             }
-            *status = JobStatus::Running;
-        }
+            let id = job.id.checked_add(1).expect("job id exhausted");
+            *job = Job::new(id, req.mode.as_str());
+            (id, job.cancel.clone())
+        };
         tokio::spawn(async move {
-            let result = run(&app, &req, &url).await;
-            *app.status.lock().expect("job status") = result;
+            let result = run(&app, &req, &url, id, &cancel).await;
+            let mut job = app.status.lock().expect("job status");
+            job.status = if cancel.is_cancelled() {
+                JobStatus::Cancelled
+            } else {
+                result
+            };
+            job.finished = Some(Instant::now());
         });
         StatusCode::ACCEPTED.into_response()
     }
 
-    async fn status(State(app): State<Arc<App>>) -> Json<JobStatus> {
-        Json(app.status.lock().expect("job status").clone())
+    async fn status(State(app): State<Arc<App>>) -> Json<Snapshot> {
+        Json(app.status.lock().expect("job status").snapshot())
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CancelRequest {
+        job_id: u64,
+    }
+
+    async fn cancel_job(State(app): State<Arc<App>>, Json(req): Json<CancelRequest>) -> StatusCode {
+        let job = app.status.lock().expect("job status");
+        if job.id != req.job_id || !matches!(job.status, JobStatus::Running) {
+            return StatusCode::CONFLICT;
+        }
+        job.cancel.cancel();
+        StatusCode::ACCEPTED
+    }
+
+    // Drain both newline and carriage-return records, bounding memory even when
+    // an external tool emits very long lines. Never store raw diagnostics.
+    async fn drain_events(mut stderr: tokio::process::ChildStderr, app: &App, id: u64) {
+        let mut chunk = [0; 4096];
+        let mut line = Vec::with_capacity(512);
+        let mut overflow = false;
+        while let Ok(n) = stderr.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            for &byte in &chunk[..n] {
+                if matches!(byte, b'\n' | b'\r') {
+                    if !overflow {
+                        if let Some(event) = parse_event(&line) {
+                            let mut job = app.status.lock().expect("job status");
+                            if job.id == id && matches!(job.status, JobStatus::Running) {
+                                job.observe(event);
+                            }
+                        }
+                    }
+                    line.clear();
+                    overflow = false;
+                } else if line.len() < 512 {
+                    line.push(byte);
+                } else {
+                    overflow = true;
+                }
+            }
+        }
     }
 
     // The local operator controls CLI/config paths. The browser never supplies them.
@@ -210,7 +413,8 @@ mod linux {
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
+            .env("GOTOO_VID2TXT_WEB_EVENTS", "1")
             .process_group(0);
         cmd
     }
@@ -233,8 +437,13 @@ mod linux {
         JobStatus::Failed { message }
     }
 
-    async fn run(app: &App, req: &Submission, url: &str) -> JobStatus {
-        let started = Instant::now();
+    async fn run(
+        app: &Arc<App>,
+        req: &Submission,
+        url: &str,
+        id: u64,
+        cancel: &CancellationToken,
+    ) -> JobStatus {
         let mut builder = tempfile::Builder::new();
         builder
             .prefix("gotoo-vid2txt-web-")
@@ -244,23 +453,36 @@ mod linux {
         };
         let output = dir.path().join("transcript.txt");
         let mut cmd = tokio::process::Command::from(command(app, req, url, &output));
-        cmd.kill_on_drop(true);
+        cmd.kill_on_drop(true).env("TMPDIR", dir.path());
         let Ok(mut child) = cmd.spawn() else {
             return failure("Impossible de demarrer la CLI. Verifier son chemin.");
         };
         let mut group = Group(child.id().and_then(|id| i32::try_from(id).ok()));
-        match tokio::time::timeout(TIMEOUT, child.wait()).await {
-            Ok(Ok(s)) if s.success() => group.stop(),
-            Ok(_) => {
-                group.stop();
-                let _ = child.wait().await;
-                return failure("La CLI a echoue. Verifier le modele, les outils et la video avec la CLI doctor.");
-            }
-            Err(_) => {
-                group.stop();
-                let _ = child.kill().await;
-                return failure("Delai maximal de 30 minutes depasse.");
-            }
+        let stderr = child.stderr.take().expect("piped stderr");
+        let reader_app = Arc::clone(app);
+        let mut reader = tokio::spawn(async move {
+            drain_events(stderr, &reader_app, id).await;
+        });
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Some(JobStatus::Cancelled),
+            result = tokio::time::timeout(TIMEOUT, child.wait()) => match result {
+                Ok(Ok(s)) if s.success() => None,
+                Ok(_) => Some(failure("La CLI a echoue. Verifier le modele, les outils et la video avec la CLI doctor.")),
+                Err(_) => Some(failure("Delai maximal de 30 minutes depasse.")),
+            },
+        };
+        group.stop();
+        let _ = child.wait().await;
+        if tokio::time::timeout(Duration::from_secs(1), &mut reader)
+            .await
+            .is_err()
+        {
+            reader.abort();
+            let _ = reader.await;
+        }
+        if let Some(result) = outcome {
+            return result;
         }
         let Ok(meta) = output.symlink_metadata() else {
             return failure("Transcription absente.");
@@ -276,10 +498,7 @@ mod linux {
         {
             return failure("Impossible de lire la transcription.");
         }
-        JobStatus::Done {
-            text,
-            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        }
+        JobStatus::Done { text }
     }
 
     fn asset(content_type: &'static str, body: &'static str) -> (HeaderMap, &'static str) {
@@ -297,10 +516,13 @@ mod linux {
         if !cli.is_file() {
             return Err("CLI introuvable : compiler les deux binaires ou passer --cli-bin".into());
         }
+        let mut idle = Job::new(0, "whisper");
+        idle.status = JobStatus::Idle;
+        idle.finished = Some(idle.started);
         let state = Arc::new(App {
             settings,
             cli,
-            status: Mutex::new(JobStatus::Idle),
+            status: Mutex::new(idle),
         });
         let router = Router::new()
             .route(
@@ -327,6 +549,7 @@ mod linux {
             )
             .route("/api/status", get(status))
             .route("/api/transcribe", post(start))
+            .route("/api/cancel", post(cancel_job))
             .layer(DefaultBodyLimit::max(4096))
             .layer(middleware::from_fn(local_only))
             .with_state(state);
@@ -343,6 +566,41 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn progress_events_are_bounded_and_monotonic() {
+            assert_eq!(
+                parse_event(b"whisper_print_progress_callback: progress =  37%"),
+                Some(Event::Progress(37))
+            );
+            assert_eq!(
+                parse_event(b"whisper_backend_init_gpu: using CUDA0 backend"),
+                Some(Event::Cuda)
+            );
+            assert_eq!(
+                parse_event(b"whisper_print_progress_callback: progress = 101%"),
+                None
+            );
+            assert_eq!(parse_event(b"GOTOO_WEB_STAGE arbitrary"), None);
+            assert_eq!(parse_event(b"secret URL or transcript"), None);
+            let mut job = Job::new(1, "whisper");
+            job.observe(Event::Progress(90));
+            assert_eq!(job.percent, None);
+            job.observe(Event::Stage("acquisition"));
+            job.observe(Event::Stage("normalization"));
+            job.observe(Event::Stage("whisper"));
+            job.observe(Event::Progress(37));
+            let activity = job.last_activity;
+            job.observe(Event::Progress(10));
+            job.observe(Event::Progress(37));
+            assert_eq!(job.percent, Some(37));
+            assert_eq!(job.last_activity, activity);
+            job.observe(Event::Cuda);
+            assert!(job.cuda);
+            job.observe(Event::Stage("export"));
+            assert_eq!(job.percent, None);
+            assert_eq!(job.history.len(), 4);
+        }
 
         #[test]
         fn only_canonical_youtube_video_urls() {

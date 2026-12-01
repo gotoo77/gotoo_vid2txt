@@ -1,4 +1,6 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+mod cli_schema;
+
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use gotoo_vid2txt::{
     config::{AudioBackend, Config, ExportBackend, Overrides, SourceBackend, TranscriptionBackend},
     domain::{Job, Source},
@@ -32,6 +34,8 @@ enum Commands {
     Transcribe(TranscribeArgs),
     /// Inspect pipeline selection and requirements, without processing media.
     Doctor(DoctorArgs),
+    /// Describe the command surface as JSON (experimental OpenCLI projection).
+    Schema,
 }
 
 #[derive(Args, Default)]
@@ -291,6 +295,7 @@ fn main() {
     let result = match cli.command {
         Commands::Transcribe(args) => transcribe(args),
         Commands::Doctor(args) => doctor(args),
+        Commands::Schema => cli_schema::print(Cli::command()),
     };
     if let Err(err) = result {
         eprintln!("error: {err}");

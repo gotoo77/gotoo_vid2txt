@@ -13,7 +13,15 @@ def render(schema):
     serialized = json.dumps(schema, ensure_ascii=True).replace("<", "\\u003c")
     template = (LAB / "index.html").read_text(encoding="utf-8")
     renderer = (LAB / "renderer.js").read_text(encoding="utf-8")
-    return template.replace("__SCHEMA__", serialized, 1).replace("__RENDERER__", renderer, 1)
+    # Split the trusted template before inserting any contract data.
+    before, remainder = template.split("__SCHEMA__", 1)
+    middle, after = remainder.split("__RENDERER__", 1)
+    return before + serialized + middle + renderer + after
+
+
+def schema_from_binary(binary):
+    raw = subprocess.check_output([str(binary.resolve()), "schema"], timeout=10)
+    return json.loads(raw)
 
 
 def main():
@@ -24,8 +32,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.binary:
-        raw = subprocess.check_output([str(args.binary.resolve()), "schema"], timeout=10)
-        schema = json.loads(raw)
+        schema = schema_from_binary(args.binary)
     else:
         schema = json.loads(args.schema_file.read_text(encoding="utf-8"))
     args.output.write_text(render(schema), encoding="utf-8")

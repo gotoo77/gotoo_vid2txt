@@ -20,25 +20,41 @@ renderer instead of maintaining another list of arguments.
 
 ```sh
 cargo build --locked --release --bin gotoo-vid2txt
-python3 scripts/render_cli_ui.py --binary target/release/gotoo-vid2txt --output /tmp/cli-ui.html
+python3 scripts/serve_cli_ui.py
 ```
 
-Open the HTML file locally, select transcribe or doctor, change parameters,
-and inspect the exact argv array and shell-quoted command. The generated
-file contains no server, dependency CDN or remote calls. It does not invoke
-the command or bypass the existing Web server's restrictions. Paths are
-visible only for composing a local command, not exposed to Web execution.
+Open the exact URL printed by the launcher (default http://127.0.0.1:8781/).
+The launcher introspects the compiled binary, generates the HTML in memory,
+and exposes only GET/HEAD at the root and an empty favicon response.
+There is no document root, directory listing or HTTP access to local files.
+Host is restricted to loopback names, caching is disabled, and the trusted
+renderer is covered by a CSP script hash. Ctrl+C stops the server.
+Use `--binary` for another trusted compatible executable or `--port` to
+choose a different local port. An invalid binary, schema or occupied port
+fails before the launcher advertises the URL.
+
+Select transcribe or doctor, change parameters, and inspect the exact argv
+array and shell-quoted command. The page has no CDN or remote calls.
+It does not invoke commands or bypass the existing Web server's restrictions.
+Paths are visible only for composing a local command, not exposed to Web
+execution. Standalone HTML export remains available with
+`scripts/render_cli_ui.py --binary ... --output ...`. Do not serve /tmp
+or any directory containing unrelated files.
 Only explicit values are included, so existing TOML and CLI defaults retain
 their precedence. The renderer is not a substitute for the real parser or
 all runtime business rules.
 
 ```sh
 python3 scripts/qa_cli_ui.py target/release/gotoo-vid2txt
+python3 scripts/qa_cli_ui_server.py target/release/gotoo-vid2txt
 ```
 
 The test uses the real binary's schema and generated argv with dry-run, plus
-a second synthetic command using the same JS renderer. No network, media,
-GPU or new dependencies. Existing CI gates remain unchanged.
+a second synthetic command using the same JS renderer. The launcher test
+checks actual startup output, the advertised root, HTTP headers, denied
+file paths, denied Host, denied POST, Ctrl+C and initialization failure.
+No external network, media, GPU or new dependencies. Existing CI gates
+remain unchanged.
 
 Next decision: integrate a generated subset into WEB-P0.2 only after
 qualification and review of security/exposure. The cache and persistent

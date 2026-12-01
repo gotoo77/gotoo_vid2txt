@@ -41,6 +41,7 @@ jobs:
           python3 scripts/qa_mcp.py --binary "$(pwd)/target/release/gotoo-vid2txt-mcp"
           python3 scripts/qa_web.py --binary "$(pwd)/target/release/gotoo-vid2txt-web"
           python3 scripts/qa_cli_ui.py "$(pwd)/target/release/gotoo-vid2txt"
+          python3 scripts/qa_cli_ui_server.py "$(pwd)/target/release/gotoo-vid2txt"
 
   book:
     runs-on: ubuntu-latest

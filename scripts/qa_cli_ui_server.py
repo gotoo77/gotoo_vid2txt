@@ -59,6 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
         status, headers, body = request(port, "/")
         assert status == 200 and b"gotoo-vid2txt" in body
         assert b"Directory listing" not in body
+        assert b'id="presentation"' in body and b'id="zero"' in body and b'id="rich"' in body
+        assert b"__PRESENTATION__" not in body
         assert headers["Cache-Control"] == "no-store"
         assert headers["X-Content-Type-Options"] == "nosniff"
         # Verify the CSP hash against the executable script actually served.

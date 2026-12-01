@@ -22,7 +22,8 @@ with tempfile.TemporaryDirectory() as tmp:
     output = Path(tmp) / "demo.html"
     subprocess.run([sys.executable, str(ROOT / "scripts" / "render_cli_ui.py"), "--binary", str(binary), "--output", str(output)], check=True)
     content = output.read_text(encoding="utf-8")
-    assert "__SCHEMA__" not in content and "__RENDERER__" not in content
+    assert "__SCHEMA__" not in content and "__RENDERER__" not in content and "__PRESENTATION__" not in content
+    assert 'id="presentation"' in content and 'id="zero"' in content and 'id="rich"' in content
     assert "gotoo-vid2txt" in content
     assert not (Path(tmp) / "transcription.json").exists()
 print("CLI UI LAB P0.1: PASS (real CLI schema, generated argv, dry-run, generic second fixture)")

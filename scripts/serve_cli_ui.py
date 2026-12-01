@@ -8,7 +8,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from render_cli_ui import LAB, ROOT, render, schema_from_binary
+from render_cli_ui import LAB, ROOT, read_presentation, render, schema_from_binary
 
 
 def validate_schema(schema):
@@ -97,6 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/gotoo-vid2txt")
     parser.add_argument("--port", type=int, default=8781, help="Local port (0 selects a free port)")
+    parser.add_argument("--presentation", type=Path, help="Optional presentation JSON")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -106,7 +107,8 @@ def main():
         print("[PASS] Introspection du binaire CLI", flush=True)
         count = validate_schema(schema)
         print(f"[PASS] Contrat chargé : {count} commande(s)", flush=True)
-        page = render(schema).encode("utf-8")
+        presentation = read_presentation(schema, args.presentation)
+        page = render(schema, presentation).encode("utf-8")
         print("[PASS] Génération dynamique de l'IHM", flush=True)
         with make_server(page, args.port) as server:
             print("[PASS] Serveur HTTP local démarré", flush=True)

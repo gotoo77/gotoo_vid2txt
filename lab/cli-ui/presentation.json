@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "title": "De la vidéo au texte.",
+  "subtitle": "Préparer une transcription locale ou diagnostiquer les outils. Les arguments restent ceux du binaire.",
+  "theme": {
+    "accent": "#4c91f8",
+    "background": "#101520",
+    "panel": "#192333"
+  },
+  "layout": "two-columns",
+  "groups": [
+    {
+      "label": "Média et transcription",
+      "fields": [
+        "input",
+        "--input",
+        "--transcript-source",
+        "--language",
+        "--exporter"
+      ],
+      "collapsed": false
+    },
+    {
+      "label": "Options avancées",
+      "fields": [
+        "--source",
+        "--audio",
+        "--transcriber",
+        "--dry-run",
+        "--force"
+      ],
+      "collapsed": true
+    },
+    {
+      "label": "Configuration locale et sorties",
+      "fields": [
+        "--config",
+        "--model",
+        "--yt-dlp-bin",
+        "--ffmpeg-bin",
+        "--whisper-bin",
+        "--output",
+        "--audio-out"
+      ],
+      "collapsed": true
+    }
+  ],
+  "fields": {
+    "input": {
+      "label": "Média à transcrire",
+      "placeholder": "URL ou chemin du média"
+    },
+    "--input": {
+      "label": "Média à diagnostiquer"
+    },
+    "--language": {
+      "label": "Langue de transcription",
+      "widget": "suggestions",
+      "suggestions": [
+        "auto",
+        "fr",
+        "en",
+        "de",
+        "es",
+        "it",
+        "pt"
+      ]
+    },
+    "--transcript-source": {
+      "label": "Méthode de transcription",
+      "widget": "radio",
+      "choicesLabels": {
+        "auto": "Automatique",
+        "youtube": "Sous-titres YouTube",
+        "whisper": "Audio / Whisper"
+      }
+    },
+    "--source": {
+      "label": "Acquisition du média"
+    },
+    "--audio": {
+      "label": "Normalisation audio"
+    },
+    "--transcriber": {
+      "label": "Moteur de transcription"
+    },
+    "--exporter": {
+      "label": "Format de sortie",
+      "widget": "radio",
+      "choicesLabels": {
+        "txt": "Texte brut",
+        "json": "JSON structuré"
+      }
+    },
+    "--model": {
+      "label": "Modèle Whisper (chemin local)"
+    },
+    "--config": {
+      "label": "Configuration TOML"
+    },
+    "--yt-dlp-bin": {
+      "label": "Exécutable yt-dlp"
+    },
+    "--ffmpeg-bin": {
+      "label": "Exécutable FFmpeg"
+    },
+    "--whisper-bin": {
+      "label": "Exécutable Whisper"
+    },
+    "--output": {
+      "label": "Fichier de sortie"
+    },
+    "--audio-out": {
+      "label": "Conserver le WAV (destination)"
+    },
+    "--force": {
+      "label": "Autoriser le remplacement"
+    },
+    "--dry-run": {
+      "label": "Simulation sans traitement"
+    }
+  }
+}

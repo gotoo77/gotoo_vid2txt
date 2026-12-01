@@ -2,26 +2,29 @@
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPE CLI UI Lab</title>
 <style>
-:root{color-scheme:dark;font:15px system-ui,sans-serif;background:#101520;color:#e8edf5}
+:root{color-scheme:dark;--background:#101520;--panel:#192333;--accent:#4c91f8;font:15px system-ui,sans-serif;background:var(--background);color:#e8edf5}
 *{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:28px 20px}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #34445a;padding-bottom:18px}
 .brand{font-family:monospace;font-weight:700;color:#9be7ce}.eyebrow{font-size:.77rem;letter-spacing:.13em;color:#9baac0;text-transform:uppercase}
 h1{font-size:clamp(1.7rem,4vw,2.7rem);margin:24px 0 8px}h2{font-size:1.1rem;margin-top:0}p,small{color:#a8b3c6;line-height:1.55}small{display:block;font-size:.78rem}
-.layout{display:grid;grid-template-columns:1.1fr .9fr;gap:20px;align-items:start}.panel{background:#192333;border:1px solid #34445a;border-radius:14px;padding:20px;margin-top:16px;min-width:0}
+.layout{display:grid;grid-template-columns:1.1fr .9fr;gap:20px;align-items:start}.panel{background:var(--panel);border:1px solid #34445a;border-radius:14px;padding:20px;margin-top:16px;min-width:0}
 label{display:block;font-family:monospace;font-size:.85rem;font-weight:600;margin:0 0 7px}
 input:not([type=checkbox]),select{width:100%;border:1px solid #41536c;background:#101827;color:inherit;padding:10px;border-radius:8px;font:inherit}
 input[type=checkbox]{width:19px;height:19px;accent-color:#78b4ff}
 .field{margin:12px 0 18px}.field small{margin-top:5px}details{border-top:1px solid #34445a;padding:14px 0}summary{cursor:pointer;font-weight:600}
 pre{margin:8px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:#101827;border-radius:8px;padding:12px;font-size:.83rem;line-height:1.5;color:#a7e7cf}
-button{color:white;background:#215cbd;border:1px solid #4285f4;border-radius:8px;padding:10px 15px;font:inherit;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button{color:white;background:#215cbd;border:1px solid var(--accent);border-radius:8px;padding:10px 15px;font:inherit;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}
 .good{color:#a7e7cf}.warning{color:#ffb4ad;white-space:pre-line}.pill{border:1px solid #376954;color:#a7e7cf;border-radius:20px;padding:4px 10px;font-size:.8rem}
 @media(max-width:780px){.layout{grid-template-columns:1fr}header{flex-wrap:wrap}}
+ .layout.single{grid-template-columns:1fr}.mode-switch{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0}.mode-switch button[aria-pressed=true]{background:var(--accent);color:#0a1322}.field-group h3{font-size:.95rem;margin:16px 0 8px}.radio-group{border:0;padding:0;margin:0}.radio-group legend{font-size:.85rem;font-weight:600;margin-bottom:8px}.radio-option{display:flex;align-items:center;gap:8px;font-family:inherit;font-weight:400;background:#101827;padding:8px;border:1px solid #34445a;border-radius:8px}input[type=radio]{accent-color:var(--accent)}textarea{width:100%;min-height:220px;background:#101827;border:1px solid #41536c;border-radius:8px;color:inherit;padding:10px;font:12px monospace;resize:vertical}.presentation-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 </style></head><body><main>
 <header><span class="brand">GPE / CLI UI Lab</span><span class="pill">P0.1 · aperçu local</span></header>
-<h1>Le binaire décrit son interface.</h1><p>Un formulaire généré à partir d'un contrat OpenCLI. Aucun moteur de transcription ni accès réseau dans cette démonstration.</p>
-<div class="layout"><section class="panel"><div class="eyebrow" id="tool"></div><h2>Composer une commande</h2>
+<h1 id="title">Le binaire décrit son interface.</h1><p id="subtitle"></p>
+<div class="mode-switch"><button id="zero" aria-pressed="true" type="button">Zero-config</button><button id="rich" aria-pressed="false" type="button">Enriched UI</button></div>
+<div class="layout" id="layout"><section class="panel"><div class="eyebrow" id="tool"></div><h2>Composer une commande</h2>
 <label for="command">Commande</label><select id="command"></select><p id="description"></p><span id="count" class="pill"></span>
-<div id="primary"></div><details><summary>Options avancées</summary><div id="advanced"></div></details><details><summary>Configuration locale et chemins</summary><p>Valeurs pour une CLI locale de confiance. Elles ne sont jamais transmises au serveur Web actuel.</p><div id="local"></div></details>
-</section><section class="panel"><div class="eyebrow">Contrat → argv</div><h2>Commande générée</h2><p id="issues" role="status"></p><pre id="shell"></pre><button id="copy" disabled>Copier la commande</button><p id="feedback" role="status"></p><details open><summary>Arguments exacts (JSON)</summary><pre id="argv"></pre></details><details><summary>Charger un autre contrat</summary><label for="load">Fichier JSON OpenCLI avec métadonnées gpe.cli-ui</label><input id="load" type="file" accept=".json,application/json"></details><p>Le navigateur compose les arguments, mais n'exécute rien. Les valeurs non renseignées laissent la CLI appliquer sa configuration et ses défauts.</p></section></div></main>
+<div id="groups"></div>
+</section><section class="panel"><div class="eyebrow">Contrat → argv</div><h2>Commande générée</h2><p id="issues" role="status"></p><pre id="shell"></pre><button id="copy" disabled>Copier la commande</button><p id="feedback" role="status"></p><details open><summary>Arguments exacts (JSON)</summary><pre id="argv"></pre></details><details><summary>Contrat de présentation (JSON)</summary><label for="editor">Personnalisation facultative</label><textarea id="editor" spellcheck="false"></textarea><div class="presentation-actions"><button type="button" id="apply">Appliquer</button><button type="button" id="reset">Réinitialiser</button></div><p id="presentation-status" role="status"></p></details><details><summary>Charger un autre contrat</summary><label for="load">Fichier JSON OpenCLI avec métadonnées gpe.cli-ui</label><input id="load" type="file" accept=".json,application/json"></details><p>Le navigateur compose les arguments, mais n'exécute rien. Les valeurs non renseignées laissent la CLI appliquer sa configuration et ses défauts.</p></section></div></main>
 <script type="application/json" id="contract">__SCHEMA__</script>
+<script type="application/json" id="presentation">__PRESENTATION__</script>
 <script>__RENDERER__</script></body></html>

@@ -46,13 +46,14 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         cli = Path(root) / 'fake cli'
         cli.write_text('''#!/usr/bin/env python3
-import os, pathlib, sys, time
+import os, pathlib, subprocess, sys, time
 assert os.environ['GOTOO_VID2TXT_WEB_EVENTS'] == '1'
 args = sys.argv[1:]
 assert args[0] == 'transcribe'
 assert args[1] == 'https://www.youtube.com/watch?v=7Yx_7byZiFU'
 assert args[args.index('--exporter') + 1] == 'txt'
-assert args[args.index('--language') + 1] == 'fr'
+language = args[args.index('--language') + 1]
+assert language in ('fr', 'en')
 mode = args[args.index('--transcript-source') + 1]
 def emit(line):
     print(line, file=sys.stderr, flush=True)
@@ -67,6 +68,14 @@ emit('GOTOO_WEB_STAGE whisper')
 emit('whisper_backend_init_gpu: using CUDA0 backend')
 emit('PRIVATE-DIAGNOSTIC-DO-NOT-EXPOSE')
 emit('x' * 20000)
+if language == 'en':
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    fixture = pathlib.Path(__file__).parent
+    (fixture / 'child.pid').write_text(str(child.pid))
+    (fixture / 'workspace.path').write_text(os.environ['TMPDIR'])
+    emit('whisper_print_progress_callback: progress =  37%')
+    child.wait()
+    sys.exit(9)
 emit('whisper_print_progress_callback: progress =  37%')
 emit('whisper_print_progress_callback: progress =  10%')
 time.sleep(2)
@@ -127,13 +136,37 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert 'text' not in failed
             assert request('/api/transcribe', {**PAYLOAD, 'mode': 'auto'})[0] == 202
             wait_state('done')
-            assert request('/api/transcribe', PAYLOAD)[0] == 202
-            running = wait_state('running')
+            assert request('/api/transcribe', {**PAYLOAD, 'language': 'en'})[0] == 202
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                running = wait_state('running')
+                if running['percent'] == 37:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError('Cancellation fixture never entered Whisper')
+            child_pid = int((Path(root) / 'child.pid').read_text())
+            workspace = Path((Path(root) / 'workspace.path').read_text())
+            assert workspace.is_dir()
             assert request('/api/cancel', {'job_id': running['job_id'] - 1})[0] == 409
             assert request('/api/cancel', {'job_id': running['job_id']}, {'Origin': 'http://evil.test'})[0] == 403
             assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
             cancelled = wait_state('cancelled')
             assert 'text' not in cancelled
+            assert not workspace.exists(), 'Private job directory leaked'
+            # The runner may not reap an orphan immediately; a zombie is not
+            # executing. Reject a live descendant after group cancellation.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    state = Path(f'/proc/{child_pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+                except FileNotFoundError:
+                    break
+                if state == 'Z':
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError('Cancellation left a live descendant')
             assert request('/api/transcribe', PAYLOAD)[0] == 202
             wait_state('done')
             print('WEB-P0.2 HTTP smoke: PASS')

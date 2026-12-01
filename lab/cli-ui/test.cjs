@@ -50,4 +50,48 @@ assert.throws(()=>validatePresentation(schema,{version:1,groups:[{label:'Duplica
 assert.throws(()=>validatePresentation(schema,{version:1,fields:{'--language':{default:'fr'}}}),/inconnue/);
 assert.throws(()=>validatePresentation(schema,{version:2}),/Version/);
 assert.deepEqual(presentationPlan(second).flatMap(g=>g.items.map(i=>i.field.key)).sort(),['--quality','--verbose','path']);
+// Exercise the actual browser wiring with a minimal event-capable DOM double.
+const vm=require('node:vm');
+function element(tag='div'){
+  return {tag,children:[],events:{},attributes:{},value:'',checked:false,textContent:'',
+    append(...children){this.children.push(...children);if(this.tag==='select'&&this.children.length===1)this.value=children[0].value;},
+    replaceChildren(){this.children=[];this.value=''},
+    addEventListener(name,fn){this.events[name]=fn},
+    setAttribute(name,value){this.attributes[name]=value},
+    fire(name){this.events[name]()}}
+}
+const ids=['argv','shell','issues','copy','zero','rich','title','subtitle','layout','description','count','groups','tool','command','editor','apply','reset','presentation-status','feedback','load','contract','presentation'];
+const nodes=Object.fromEntries(ids.map(id=>[id,element(id==='command'?'select':'div')]));
+nodes.contract.textContent=JSON.stringify(schema);nodes.presentation.textContent=JSON.stringify(profile);
+const document={getElementById:id=>nodes[id],createElement:tag=>element(tag),documentElement:{style:{setProperty(){}}}};
+const context=vm.createContext({document,structuredClone,console});
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'renderer.js'),'utf8'),context);
+assert.equal(nodes.title.textContent,profile.title);
+assert.equal(nodes.command.value,'transcribe');
+function walk(node){return [node,...node.children.flatMap(walk)]}
+let input=walk(nodes.groups).find(n=>n.id==='field-input');
+input.value='media a';input.fire('input');
+let radio=walk(nodes.groups).find(n=>n.type==='radio'&&n.name==='field---exporter'&&n.value==='json');
+radio.checked=true;radio.fire('change');
+const expectedArgv=nodes.argv.textContent;
+assert.ok(expectedArgv.includes('--exporter=json'));
+nodes.zero.fire('click');
+assert.equal(nodes.argv.textContent,expectedArgv);
+assert.equal(walk(nodes.groups).find(n=>n.id==='field-input').value,'media a');
+assert.equal(walk(nodes.groups).find(n=>n.id==='field---exporter').value,'json');
+nodes.rich.fire('click');
+assert.equal(nodes.argv.textContent,expectedArgv);
+nodes.editor.value=JSON.stringify({version:1,title:'New presentation',layout:'single-column'});
+nodes.apply.fire('click');
+assert.equal(nodes.title.textContent,'New presentation');
+assert.equal(nodes.argv.textContent,expectedArgv);
+nodes.editor.value=JSON.stringify({version:1,fields:{'--exporter':{widget:'text'}}});
+nodes.apply.fire('click');
+assert.match(nodes['presentation-status'].textContent,/Widget/);
+assert.equal(nodes.title.textContent,'New presentation');
+assert.equal(nodes.argv.textContent,expectedArgv);
+nodes.command.value='doctor';nodes.command.fire('change');
+assert.equal(nodes.count.textContent,'10 paramètres reflétés');
+nodes.command.value='transcribe';nodes.command.fire('change');
+assert.equal(nodes.argv.textContent,expectedArgv);
 process.stdout.write(JSON.stringify(result.argv));

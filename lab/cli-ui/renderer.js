@@ -246,6 +246,9 @@ if (typeof document !== 'undefined') {
     try{const file=$('load').files[0];if(!file||file.size>1048576)throw Error('Fichier absent ou trop volumineux');load(JSON.parse(await file.text()));$('feedback').textContent='Contrat chargé, présentation réinitialisée.'}
     catch(e){$('feedback').textContent=e.message}
   });
-  try{load(JSON.parse($('contract').textContent),JSON.parse($('presentation').textContent))}
-  catch(e){$('feedback').textContent=e.message}
+  try {
+    const actual=JSON.parse($('contract').textContent);
+    try {load(actual,JSON.parse($('presentation').textContent))}
+    catch(e){load(actual);$('presentation-status').textContent='Profil initial refusé : '+e.message;$('feedback').textContent='Présentation invalide. Mode Zero-config actif.';}
+  } catch(e){$('feedback').textContent=e.message}
 }

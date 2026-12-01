@@ -37,7 +37,8 @@ edit leaves the current view intact. For persistence, save your own JSON file
 and use `python3 scripts/serve_cli_ui.py --presentation /path/to/profile.json`.
 The standalone renderer accepts the same option. Loading another CLI contract
 resets the profile to Zero-config. The UI validates presentation semantics in
-the browser; malformed JSON fails at launcher startup. The launcher does not
+the browser; an invalid initial presentation falls back to Zero-config
+with an explicit error. Malformed JSON fails at launcher startup. The launcher does not
 claim semantic validation before browser load. Tests exercise profile validation,
 complete field coverage and the unchanged argument composer.
 

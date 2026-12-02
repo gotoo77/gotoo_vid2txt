@@ -86,11 +86,16 @@ fn executable(path: &Path) -> io::Result<PathBuf> {
 impl Cache {
     pub(super) fn open(root: PathBuf) -> io::Result<Self> {
         if !root.exists() {
-            DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)?;
         }
         let meta = root.symlink_metadata()?;
         if !meta.is_dir() || meta.permissions().mode() & 0o777 != 0o700 {
-            return Err(invalid("cache directory must be private (0700), not a symlink"));
+            return Err(invalid(
+                "cache directory must be private (0700), not a symlink",
+            ));
         }
         Ok(Self {
             root: root.canonicalize()?,
@@ -173,7 +178,9 @@ impl Cache {
             return Err(invalid("invalid cache entry"));
         }
         let mut bytes = Vec::new();
-        File::open(path)?.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+        File::open(path)?
+            .take(MAX_RECORD + 1)
+            .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_RECORD {
             return Err(invalid("oversized cache entry"));
         }

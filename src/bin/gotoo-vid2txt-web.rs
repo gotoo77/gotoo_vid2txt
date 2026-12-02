@@ -4,6 +4,7 @@ mod web_cache;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::web_cache::{Cache, Entry};
     use axum::{
         extract::{DefaultBodyLimit, Request, State},
         http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -12,7 +13,6 @@ mod linux {
         routing::{get, post},
         Json, Router,
     };
-    use super::web_cache::{Cache, Entry};
     use clap::Parser;
     use gotoo_vid2txt::config::Overrides;
     use nix::{

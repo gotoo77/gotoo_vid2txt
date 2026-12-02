@@ -1,4 +1,4 @@
-# WEB-P0.2 - interface Web locale (candidat)
+# WEB-P0.2 + WEB-CACHE-P0.1 - interface Web locale (candidat)
 
 Linux/WSL uniquement. Le navigateur communique avec un serveur Axum lié à
 `127.0.0.1:8780`. Les ressources HTML/CSS/JS sont embarquées dans le binaire.
@@ -25,7 +25,7 @@ sont Whisper (défaut Web), Auto et sous-titres seuls ; l'export est TXT.
 - URL HTTPS YouTube watch, shorts et youtu.be ; canonicalisation en watch
   avec un identifiant vidéo de onze caractères. Pas de fichiers locaux ni
   d'URL arbitraires. Pas d'options CLI contrôlées par l'utilisateur Web.
-- Un traitement à la fois ; état en mémoire, dernier résultat uniquement.
+- Un traitement à la fois ; état courant en mémoire.
   Rafraîchissement HTTP toutes les 600 ms en cours de job, chronomètre,
   historique des étapes, durée et dernière progression observée.
   L'opt-in `GOTOO_VID2TXT_WEB_EVENTS=1` est injecté par le serveur dans
@@ -36,7 +36,8 @@ sont Whisper (défaut Web), Auto et sous-titres seuls ; l'export est TXT.
   supposition à partir du matériel installé. Une absence d'événements
   pendant 30 s est signalée, sans affirmer que le processus est bloqué.
 - Résultat privé dans un répertoire temporaire, lecture bornée à 4 Mio.
-  Copie dans le navigateur ou téléchargement explicite. Pas d'historique.
+  Copie dans le navigateur ou téléchargement explicite. Cache persistant
+  local, pas encore de bibliothèque ni de cache partagé CLI/MCP.
 - Host et Origin POST stricts, pas de CORS, CSP, cache interdit. Pas de
   service public ni d'accès LAN ; un autre processus local peut utiliser
   l'API. Pas d'authentification multi-utilisateur.
@@ -58,6 +59,30 @@ sont Whisper (défaut Web), Auto et sous-titres seuls ; l'export est TXT.
   effective de CUDA. Le diagnostic d'initialisation CUDA confirme le backend,
   pas le débit, l'utilisation instantanée du GPU ni le modèle de carte.
   Le protocole est destiné à une CLI et des outils locaux de confiance.
+
+## Cache persistant (Web uniquement)
+
+Par défaut : `$XDG_CACHE_HOME/gotoo-vid2txt/web-v1` ou
+`~/.cache/gotoo-vid2txt/web-v1`. Override opérateur : `--cache-dir`.
+Répertoire privé 0700, fichiers JSON 0600, publication atomique. Utiliser
+un chemin local de confiance. Les résultats restent sur disque jusqu'à
+suppression par l'opérateur ; pas de quota/éviction automatique en P0.1.
+
+La clé SHA-256 couvre l'URL YouTube canonicalisée, la langue demandée, la
+méthode, la configuration effective et le contenu du binaire CLI et des
+outils/modèle applicables. Les fichiers sont relus avant publication pour
+éviter de stocker un résultat sous une identité changée. Les dépendances
+dynamiques et l'environnement interne de wrappers ne sont pas fingerprintés.
+Le cache réutilise un instantané antérieur : aucun contrôle réseau de
+fraîcheur des vidéos/sous-titres. Cocher « Retranscrire » pour l'actualiser.
+Les résultats historiques sans provenance ne sont pas importés.
+
+HIT : aucun lancement CLI/yt-dlp/Whisper, durée originale et date affichées.
+MISS, entrée invalide, bypass et indisponibilité sont visibles. En cas
+d'erreur de cache, le traitement reste utilisable ; seuls les résultats
+réussis non annulés sont publiés. Le cache ne contient pas les diagnostics
+bruts. Le modèle peut prendre quelques secondes à fingerprint-er ; ce temps
+fait partie du temps total Web, pas du calcul original mémorisé.
 
 ## Qualification
 

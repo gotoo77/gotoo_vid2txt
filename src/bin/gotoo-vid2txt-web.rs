@@ -108,6 +108,7 @@ mod linux {
         status: JobStatus,
         job_id: u64,
         mode: &'static str,
+        captions_possible: bool,
         stage: &'static str,
         elapsed_ms: u64,
         stage_elapsed_ms: u64,
@@ -126,6 +127,7 @@ mod linux {
         status: JobStatus,
         id: u64,
         mode: &'static str,
+        captions_possible: bool,
         started: Instant,
         stage_started: Instant,
         last_activity: Option<Instant>,
@@ -184,6 +186,7 @@ mod linux {
                 status: JobStatus::Running,
                 id,
                 mode,
+                captions_possible: mode != "whisper",
                 started: now,
                 stage_started: now,
                 last_activity: None,
@@ -206,6 +209,7 @@ mod linux {
                 status: self.status.clone(),
                 job_id: self.id,
                 mode: self.mode,
+                captions_possible: self.captions_possible,
                 stage: self.stage,
                 elapsed_ms: millis(now.duration_since(self.started)),
                 stage_elapsed_ms: millis(now.duration_since(self.stage_started)),
@@ -273,6 +277,17 @@ mod linux {
         {
             return None;
         }
+        if u.host_str() == Some("www.facebook.com") {
+            let id = u.path().strip_prefix("/reel/")?;
+            if id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let canonical = format!("https://www.facebook.com/reel/{id}");
+            // Url normalizes default ports, dot segments, case and controls.
+            // Facebook v0.1 accepts only the exact raw spelling: no variants
+            // (including empty query/fragment or credentials) reach yt-dlp.
+            return (raw == canonical).then_some(canonical);
+        }
         let id = match (u.host_str()?, u.path()) {
             ("youtube.com" | "www.youtube.com" | "m.youtube.com", "/watch") => {
                 let mut ids = u.query_pairs().filter(|(k, _)| k == "v");
@@ -339,8 +354,20 @@ mod linux {
 
     async fn start(State(app): State<Arc<App>>, Json(req): Json<Submission>) -> Response {
         let Some(url) = canonical_url(&req.url) else {
-            return (StatusCode::BAD_REQUEST, "URL YouTube HTTPS invalide").into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                "URL HTTPS YouTube ou Facebook Reels invalide",
+            )
+                .into_response();
         };
+        let youtube = url.starts_with("https://www.youtube.com/");
+        if !youtube && matches!(req.mode, Mode::Youtube) {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Sous-titres seuls disponibles sur YouTube ; utiliser Whisper ou Auto pour Facebook Reels",
+            )
+                .into_response();
+        }
         if !valid_language(&req.language) {
             return (StatusCode::BAD_REQUEST, "Langue non prise en charge").into_response();
         }
@@ -351,6 +378,7 @@ mod linux {
             }
             let id = job.id.checked_add(1).expect("job id exhausted");
             *job = Job::new(id, req.mode.as_str());
+            job.captions_possible = youtube && !matches!(req.mode, Mode::Whisper);
             (id, job.cancel.clone())
         };
         tokio::spawn(execute(app, req, url, id, cancel));
@@ -737,6 +765,66 @@ mod linux {
             job.observe(Event::Stage("export"));
             assert_eq!(job.percent, None);
             assert_eq!(job.history.len(), 4);
+        }
+
+        #[test]
+        fn facebook_reel_urls_are_exact_and_bounded() {
+            for id in [
+                "1",
+                "0001",
+                "2293031198220525",
+                "12345678901234567890123456789012",
+            ] {
+                let raw = format!("https://www.facebook.com/reel/{id}");
+                assert_eq!(canonical_url(&raw), Some(raw));
+            }
+        }
+
+        #[test]
+        fn facebook_rejects_unsupported_and_ambiguous_urls() {
+            for raw in [
+                "http://www.facebook.com/reel/123",
+                "https://facebook.com/reel/123",
+                "https://m.facebook.com/reel/123",
+                "https://www.facebook.com./reel/123",
+                "https://www.facebook.com.evil.test/reel/123",
+                "https://www.facebоok.com/reel/123",
+                "https://www.facebook.com@evil.test/reel/123",
+                "https://user@www.facebook.com/reel/123",
+                "https://@www.facebook.com/reel/123",
+                "https://www.facebook.com:443/reel/123",
+                "https://www.facebook.com:8080/reel/123",
+                "https://www.facebook.com/reel/",
+                "https://www.facebook.com/reel/123/",
+                "https://www.facebook.com/reel/123/other",
+                "https://www.facebook.com/reel/123?",
+                "https://www.facebook.com/reel/123?tracking=discard",
+                "https://www.facebook.com/reel/123#",
+                "https://www.facebook.com/reel/123#fragment",
+                "https://www.facebook.com/watch/123",
+                "https://fb.watch/123",
+                "https://www.instagram.com/reel/123",
+                "https://www.facebook.com/reel/-123",
+                "https://www.facebook.com/reel/1a3",
+                "https://www.facebook.com/reel/１２３",
+                "https://www.facebook.com/reel/123456789012345678901234567890123",
+                "https://www.facebook.com/reel/%31%32%33",
+                "https://www.facebook.com/reel/123%2F",
+                "https://www.facebook.com/reel%2F123",
+                "https://www.facebook.com/reel/123%5cother",
+                "https://www.facebook.com/other/../reel/123",
+                "https://www.facebook.com/%2e/reel/123",
+                "https://www.facebook.com\\reel\\123",
+                "https://www.facebook.com/reel/1\n23",
+                " https://www.facebook.com/reel/123",
+                "https://www.facebook.com/reel/123 ",
+                "https://WWW.FACEBOOK.COM/reel/123",
+                "https://www.%66acebook.com/reel/123",
+                "https:///www.facebook.com/reel/123",
+                "not a URL",
+            ] {
+                assert_eq!(canonical_url(raw), None, "{raw:?}");
+            }
         }
 
         #[test]

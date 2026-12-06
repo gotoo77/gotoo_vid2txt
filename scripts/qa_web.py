@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Local WEB-P0.2 smoke test with an injected CLI (no media/network)."""
 import argparse
+import hashlib
 import json
+import select
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -12,6 +15,25 @@ from pathlib import Path
 
 BASE = 'http://127.0.0.1:8780'
 PAYLOAD = {'url': 'https://youtu.be/7Yx_7byZiFU?si=discard', 'mode': 'whisper', 'language': 'fr'}
+FACEBOOK = 'https://www.facebook.com/reel/2293031198220525'
+
+
+def legacy_key(cli, model, url, language, mode):
+    """Independent v1 identity oracle; also used to seed a hostile cache hit."""
+    tool_hash = hashlib.sha256(cli.read_bytes()).hexdigest()
+    identity = {
+        'version': 1, 'url': url, 'language': language, 'mode': mode,
+        'config': {
+            'profile': {'default': {'source': 'yt_dlp', 'audio': 'ffmpeg',
+                                    'transcriber': 'whisper_cpp', 'exporter': 'txt'}},
+            'backends': {'yt_dlp': {'binary': str(cli)}, 'ffmpeg': {'binary': str(cli)},
+                         'whisper_cpp': {'binary': str(cli), 'model': str(model)}}},
+        'cli': tool_hash, 'yt_dlp': tool_hash,
+        'ffmpeg': None if mode == 'youtube' else tool_hash,
+        'whisper': None if mode == 'youtube' else tool_hash,
+        'model': None if mode == 'youtube' else hashlib.sha256(model.read_bytes()).hexdigest(),
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def request(path, data=None, headers=None):
@@ -39,6 +61,32 @@ def wait_state(expected, timeout=10):
     raise AssertionError(f'No state {expected}')
 
 
+def start_server(command):
+    # Never probe an existing operator service or send it fixture video URLs.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(('127.0.0.1', 8780))
+    server = subprocess.Popen(command, stdout=subprocess.PIPE)
+    try:
+        # This line is emitted by our child only after it has bound the port.
+        # Waiting for it also closes the preflight-to-bind readiness race.
+        assert select.select([server.stdout], [], [], 10)[0], 'Server startup timeout'
+        line = server.stdout.readline()
+        assert line == b'gotoo_vid2txt Web : http://127.0.0.1:8780\n', 'Server failed to bind/start'
+        assert server.poll() is None, 'Server exited during startup'
+        return server
+    except BaseException:
+        if server.poll() is None:
+            server.send_signal(signal.SIGINT)
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+        server.stdout.close()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True, type=Path)
@@ -46,20 +94,27 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         cli = Path(root) / 'fake cli'
         cli.write_text('''#!/usr/bin/env python3
-import os, pathlib, subprocess, sys, time
+import json, os, pathlib, subprocess, sys, time
 assert os.environ['GOTOO_VID2TXT_WEB_EVENTS'] == '1'
 args = sys.argv[1:]
 with (pathlib.Path(__file__).parent / 'invocations').open('a') as log:
     log.write('run\\n')
+with (pathlib.Path(__file__).parent / 'argv.jsonl').open('a') as log:
+    log.write(json.dumps(args) + '\\n')
 assert args[0] == 'transcribe'
-assert args[1] == 'https://www.youtube.com/watch?v=7Yx_7byZiFU'
+assert args[1] in ('https://www.youtube.com/watch?v=7Yx_7byZiFU',
+                   'https://www.facebook.com/reel/2293031198220525')
+assert args[args.index('--source') + 1] == 'yt-dlp'
 assert args[args.index('--exporter') + 1] == 'txt'
 language = args[args.index('--language') + 1]
 assert language in ('fr', 'en')
 mode = args[args.index('--transcript-source') + 1]
 def emit(line):
     print(line, file=sys.stderr, flush=True)
+if (pathlib.Path(__file__).parent / 'fail').exists():
+    sys.exit(7)
 if mode == 'youtube':
+    assert 'youtube.com' in args[1], 'Facebook must never reach captions mode'
     emit('GOTOO_WEB_STAGE captions')
     time.sleep(0.5)
     sys.exit(7)
@@ -92,7 +147,7 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
         launch = [str(args.binary.resolve()), '--cli-bin', str(cli),
                   '--yt-dlp-bin', str(cli), '--ffmpeg-bin', str(cli),
                   '--whisper-bin', str(cli), '--model', str(model), '--cache-dir', str(cache)]
-        server = subprocess.Popen(launch)
+        server = start_server(launch)
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -143,6 +198,7 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert cache.stat().st_mode & 0o777 == 0o700
             entry = next(cache.glob('*.json'))
             assert entry.stat().st_mode & 0o777 == 0o600
+            assert entry.stem == legacy_key(cli, model, 'https://www.youtube.com/watch?v=7Yx_7byZiFU', 'fr', 'whisper')
             counter = Path(root) / 'invocations'
             assert len(counter.read_text().splitlines()) == 1
             assert request('/api/transcribe', {**PAYLOAD, 'url': 'https://www.youtube.com/watch?v=7Yx_7byZiFU'})[0] == 202
@@ -154,7 +210,7 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             # Verify persistence across server restart.
             server.send_signal(signal.SIGINT)
             server.wait(timeout=5)
-            server = subprocess.Popen(launch)
+            server = start_server(launch)
             deadline = time.monotonic() + 10
             while True:
                 assert server.poll() is None
@@ -226,7 +282,108 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
                 raise AssertionError('Cancellation left a live descendant')
             assert request('/api/transcribe', PAYLOAD)[0] == 202
             assert wait_state('done')['cache_state'] == 'hit'
-            print('WEB-P0.2 HTTP smoke + persistent cache: PASS')
+
+            # Facebook input allowlist is enforced before job/cache admission.
+            fb = {**PAYLOAD, 'url': FACEBOOK}
+            before = len(counter.read_text().splitlines())
+            previous = json.loads(request('/api/status')[1])
+            for url in [FACEBOOK + '/', FACEBOOK + '?', FACEBOOK + '#',
+                        FACEBOOK.replace('www.facebook.com', 'm.facebook.com'),
+                        FACEBOOK.replace('www.facebook.com', 'www.facebook.com:443'),
+                        FACEBOOK.replace('/reel/', '/watch/'),
+                        'https://fb.watch/2293031198220525',
+                        'https://www.facebook.com/reel/%31',
+                        'https://www.facebook.com/other/../reel/1']:
+                assert request('/api/transcribe', {**fb, 'url': url})[0] == 400, url
+            # Seed a structurally valid legacy captions-mode record. Rejection
+            # must happen even if that cache key can produce a HIT.
+            forbidden_key = legacy_key(cli, model, FACEBOOK, 'fr', 'youtube')
+            forbidden = cache / (forbidden_key + '.json')
+            forbidden.write_text(json.dumps({'key': forbidden_key, 'text': 'MUST NOT BE REUSED',
+                                             'original_ms': 1, 'created_unix': 1}))
+            forbidden.chmod(0o600)
+            for refresh in (False, True):
+                code, error, _ = request('/api/transcribe', {**fb, 'mode': 'youtube', 'refresh': refresh})
+                assert code == 400 and b'YouTube' in error
+                assert json.loads(request('/api/status')[1]) == previous
+                assert len(counter.read_text().splitlines()) == before
+            forbidden.unlink()
+
+            assert request('/api/transcribe', fb)[0] == 202
+            fb_result = wait_state('done')
+            assert fb_result['cache_state'] == 'miss' and fb_result['cache_saved'] is True
+            assert fb_result['text'] == result['text']
+            fb_entry = cache / (legacy_key(cli, model, FACEBOOK, 'fr', 'whisper') + '.json')
+            assert fb_entry.is_file()
+            assert request('/api/transcribe', fb)[0] == 202
+            hit = wait_state('done')
+            assert hit['cache_state'] == 'hit' and hit['text'] == fb_result['text']
+            assert len(counter.read_text().splitlines()) == before + 1
+            server.send_signal(signal.SIGINT)
+            server.wait(timeout=5)
+            server = start_server(launch)
+            deadline = time.monotonic() + 10
+            while True:
+                assert server.poll() is None
+                try:
+                    if request('/')[0] == 200:
+                        break
+                except urllib.error.URLError:
+                    pass
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            assert request('/api/transcribe', fb)[0] == 202
+            assert wait_state('done')['cache_state'] == 'hit'
+            assert len(counter.read_text().splitlines()) == before + 1
+            assert request('/api/transcribe', {**fb, 'refresh': True})[0] == 202
+            assert wait_state('done')['cache_state'] == 'bypass'
+            assert len(counter.read_text().splitlines()) == before + 2
+            assert request('/api/transcribe', {**fb, 'mode': 'auto'})[0] == 202
+            auto = wait_state('done')
+            assert auto['cache_state'] == 'miss' and auto['cache_saved'] is True
+            assert auto['captions_possible'] is False
+            assert request('/api/transcribe', {**fb, 'mode': 'auto'})[0] == 202
+            assert wait_state('done')['cache_state'] == 'hit'
+            assert len(counter.read_text().splitlines()) == before + 3
+            observed = [json.loads(line) for line in (Path(root) / 'argv.jsonl').read_text().splitlines()][before:]
+            assert len(observed) == 3
+            for argv, mode in zip(observed, ('whisper', 'whisper', 'auto')):
+                assert argv[:2] == ['transcribe', FACEBOOK]
+                assert argv[argv.index('--transcript-source') + 1] == mode
+                assert argv[argv.index('--language') + 1] == 'fr'
+
+            # Neither a CLI error nor cancellation publishes a Facebook entry.
+            records = set(cache.glob('*.json'))
+            fail = Path(root) / 'fail'
+            fail.touch()
+            fb_en = {**fb, 'language': 'en'}
+            assert request('/api/transcribe', fb_en)[0] == 202
+            failed = wait_state('failed')
+            assert 'text' not in failed and set(cache.glob('*.json')) == records
+            fail.unlink()
+            assert request('/api/transcribe', fb_en)[0] == 202
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                running = wait_state('running')
+                if running['percent'] == 37:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError('Facebook cancellation fixture did not start')
+            assert running['cache_state'] == 'miss'
+            workspace = Path((Path(root) / 'workspace.path').read_text())
+            assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
+            assert 'text' not in wait_state('cancelled')
+            assert set(cache.glob('*.json')) == records and not workspace.exists()
+            assert len(counter.read_text().splitlines()) == before + 5
+            assert request('/api/transcribe', fb)[0] == 202
+            assert wait_state('done')['cache_state'] == 'hit'
+            assert len(counter.read_text().splitlines()) == before + 5
+            code, html, headers = request('/')
+            assert code == 200 and b'Facebook Reels' in html and b'mode-help' in html
+            assert 'Access-Control-Allow-Origin' not in headers
+            assert request('/api/transcribe', fb, {'Origin': 'http://evil.test'})[0] == 403
+            print('WEB-P0.2 + MULTI-P0.1 HTTP/cache/argv (injected CLI): PASS')
         finally:
             if server.poll() is None:
                 server.send_signal(signal.SIGINT)

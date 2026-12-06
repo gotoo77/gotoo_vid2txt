@@ -41,3 +41,7 @@ footer { font-size: .8rem; line-height: 1.6; }
 #activity.warning { color: #ffd18b; }
 #journal { background: #101827; border-radius: 8px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; font-size: .8rem; color: #a7e7cf; }
 .cancel { width: 100%; color: #ffb4ad; border-color: #b65b5b; background: transparent; margin-top: 10px; }
+
+.refresh-option { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-weight: normal; }
+.refresh-option input { width: auto; accent-color: #4285f4; }
+#cache-status { font-size: .85rem; overflow-wrap: anywhere; }

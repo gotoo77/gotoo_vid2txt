@@ -6,7 +6,8 @@ const labels = {
   acquisition: 'Acquisition YouTube',
   normalization: 'Normalisation audio',
   whisper: 'Transcription Whisper',
-  export: 'Export de la transcription'
+  export: 'Export de la transcription',
+  cache: 'Lecture du cache local'
 };
 let busy = false;
 let pollTimer;
@@ -14,7 +15,7 @@ let epoch = 0;
 let jobId = 0;
 function controls(running) {
   busy = running;
-  for (const id of ['url', 'mode', 'language', 'start']) $(id).disabled = running;
+  for (const id of ['url', 'mode', 'language', 'start', 'refresh']) $(id).disabled = running;
 }
 function showStatus(message, error = false) {
   $('status').textContent = message;
@@ -50,7 +51,20 @@ function renderMonitor(s) {
   $('connection').textContent = running ? (s.cancelling ? 'Annulation demandée' : 'Serveur joignable') :
     ({done: 'Terminé', failed: 'Échec', cancelled: 'Annulé'}[s.state] || '');
   $('elapsed').textContent = clock(s.elapsed_ms);
-  $('backend').textContent = s.cuda ? 'CUDA confirmé' : 'Non confirmé';
+  $('backend').textContent = s.cache_state === 'hit' ? 'Aucune nouvelle inférence' : s.cuda ? 'CUDA confirmé' : 'Non confirmé';
+  const cacheLabels = {
+    checking: 'Vérification du cache…', hit: 'HIT · transcription réutilisée',
+    miss: 'MISS · aucune transcription compatible', bypass: 'Retranscription demandée',
+    invalid: 'Entrée illisible · recalcul', unavailable: 'Cache indisponible · calcul normal'
+  };
+  let cacheMessage = cacheLabels[s.cache_state] || '';
+  if (s.cache_saved === true) cacheMessage += ' · résultat enregistré';
+  if (s.cache_saved === false) cacheMessage += ' · résultat non enregistré';
+  if (s.cache_state === 'hit') {
+    cacheMessage += ' · calcul précédent : ' + duration(s.cache_original_ms);
+    if (s.cache_created_unix !== null) cacheMessage += ' · ' + new Date(s.cache_created_unix * 1000).toLocaleString();
+  }
+  $('cache-status').textContent = s.state === 'idle' ? '' : cacheMessage;
   $('cancel').disabled = !running || s.cancelling;
   jobId = s.job_id;
   $('stages').replaceChildren();
@@ -77,7 +91,7 @@ function renderMonitor(s) {
     'Dernière progression observée : il y a ' + Math.floor(age / 1000) + ' s.';
   if (age >= 30000) $('activity').textContent += ' Pas de progression récente ; blocage non confirmé.';
   $('activity').classList.toggle('warning', age >= 30000);
-  const logs = s.history.map(item => clock(item.at_ms) + ' · ' + labels[item.stage] + ' terminée');
+  const logs = [cacheMessage, ...s.history.map(item => clock(item.at_ms) + ' · ' + labels[item.stage] + ' terminée')];
   if (s.state !== 'idle') logs.push(clock(s.elapsed_ms - s.stage_elapsed_ms) + ' · ' + labels[s.stage] + ' démarrée');
   if (s.cuda) logs.push('Backend CUDA détecté dans les diagnostics Whisper');
   if (s.percent !== null) logs.push(clock(s.last_activity_ms ?? 0) + ' · Whisper : ' + s.percent + ' %');
@@ -103,7 +117,7 @@ async function refresh(token = epoch) {
       pollTimer = setTimeout(() => refresh(token), 600);
     } else if (s.state === 'done') {
       result(s.text, `${(s.elapsed_ms / 1000).toFixed(1)} s · ${s.text.length} caractères`);
-      showStatus('Transcription terminée.');
+      showStatus(s.cache_state === 'hit' ? 'Transcription existante retrouvée. Aucun nouveau calcul.' : 'Transcription terminée.');
     } else if (s.state === 'failed') {
       result();
       showStatus(s.message + ' Étape : ' + (labels[s.stage] || s.stage), true);
@@ -126,7 +140,7 @@ $('form').addEventListener('submit', async event => {
   event.preventDefault();
   if (busy) return;
   const token = invalidate();
-  const request = {url: $('url').value, mode: $('mode').value, language: $('language').value};
+  const request = {url: $('url').value, mode: $('mode').value, language: $('language').value, refresh: $('refresh').checked};
   controls(true);
   $('feedback').textContent = '';
   $('cancel').disabled = true;

@@ -1,5 +1,10 @@
 #[cfg(target_os = "linux")]
+#[path = "web_support/cache.rs"]
+mod web_cache;
+
+#[cfg(target_os = "linux")]
 mod linux {
+    use super::web_cache::{Cache, Entry};
     use axum::{
         extract::{DefaultBodyLimit, Request, State},
         http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -9,6 +14,7 @@ mod linux {
         Json, Router,
     };
     use clap::Parser;
+    use gotoo_vid2txt::config::Overrides;
     use nix::{
         sys::signal::{killpg, Signal},
         unistd::Pid,
@@ -46,6 +52,9 @@ mod linux {
         whisper_bin: Option<PathBuf>,
         #[arg(long)]
         model: Option<PathBuf>,
+        /// Private persistent cache directory (default: XDG_CACHE_HOME or ~/.cache).
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
     }
 
     #[derive(Clone, Copy, Deserialize)]
@@ -66,12 +75,14 @@ mod linux {
         }
     }
 
-    #[derive(Deserialize)]
+    #[derive(Clone, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Submission {
         url: String,
         language: String,
         mode: Mode,
+        #[serde(default)]
+        refresh: bool,
     }
 
     #[derive(Clone, Serialize)]
@@ -105,6 +116,10 @@ mod linux {
         percent: Option<u8>,
         cuda: bool,
         cancelling: bool,
+        cache_state: &'static str,
+        cache_saved: Option<bool>,
+        cache_original_ms: Option<u64>,
+        cache_created_unix: Option<u64>,
     }
 
     struct Job {
@@ -120,6 +135,10 @@ mod linux {
         percent: Option<u8>,
         cuda: bool,
         cancel: CancellationToken,
+        cache_state: &'static str,
+        cache_saved: Option<bool>,
+        cache_original_ms: Option<u64>,
+        cache_created_unix: Option<u64>,
     }
 
     fn millis(duration: Duration) -> u64 {
@@ -174,6 +193,10 @@ mod linux {
                 percent: None,
                 cuda: false,
                 cancel: CancellationToken::new(),
+                cache_state: "checking",
+                cache_saved: None,
+                cache_original_ms: None,
+                cache_created_unix: None,
             }
         }
 
@@ -193,6 +216,10 @@ mod linux {
                 percent: self.percent,
                 cuda: self.cuda,
                 cancelling: matches!(self.status, JobStatus::Running) && self.cancel.is_cancelled(),
+                cache_state: self.cache_state,
+                cache_saved: self.cache_saved,
+                cache_original_ms: self.cache_original_ms,
+                cache_created_unix: self.cache_created_unix,
             }
         }
 
@@ -234,6 +261,7 @@ mod linux {
         settings: Settings,
         cli: PathBuf,
         status: Mutex<Job>,
+        cache: Option<Cache>,
     }
 
     fn canonical_url(raw: &str) -> Option<String> {
@@ -325,17 +353,117 @@ mod linux {
             *job = Job::new(id, req.mode.as_str());
             (id, job.cancel.clone())
         };
-        tokio::spawn(async move {
-            let result = run(&app, &req, &url, id, &cancel).await;
-            let mut job = app.status.lock().expect("job status");
-            job.status = if cancel.is_cancelled() {
-                JobStatus::Cancelled
-            } else {
-                result
-            };
-            job.finished = Some(Instant::now());
-        });
+        tokio::spawn(execute(app, req, url, id, cancel));
         StatusCode::ACCEPTED.into_response()
+    }
+
+    async fn cache_key(app: &Arc<App>, req: &Submission, url: &str) -> Option<String> {
+        app.cache.as_ref()?;
+        let app = Arc::clone(app);
+        let req = req.clone();
+        let url = url.to_owned();
+        tokio::task::spawn_blocking(move || {
+            Cache::key(
+                &app.cli,
+                app.settings.config.as_deref(),
+                Overrides {
+                    model: app.settings.model.clone(),
+                    yt_dlp_bin: app.settings.yt_dlp_bin.clone(),
+                    ffmpeg_bin: app.settings.ffmpeg_bin.clone(),
+                    whisper_bin: app.settings.whisper_bin.clone(),
+                    ..Overrides::default()
+                },
+                &url,
+                &req.language,
+                req.mode.as_str(),
+            )
+            .ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn finish(job: &mut Job, result: JobStatus) {
+        job.status = if job.cancel.is_cancelled() {
+            JobStatus::Cancelled
+        } else {
+            result
+        };
+        job.finished = Some(Instant::now());
+    }
+
+    fn cache_details(job: &mut Job, entry: &Entry) {
+        job.cache_original_ms = Some(entry.original_ms);
+        job.cache_created_unix = Some(entry.created_unix);
+    }
+
+    async fn execute(
+        app: Arc<App>,
+        req: Submission,
+        url: String,
+        id: u64,
+        cancel: CancellationToken,
+    ) {
+        let key = cache_key(&app, &req, &url).await;
+        let (lookup, cached) = match (&app.cache, &key, req.refresh) {
+            (Some(_), Some(_), true) => ("bypass", None),
+            (Some(cache), Some(key), false) => {
+                let cache = cache.clone();
+                let key = key.clone();
+                match tokio::task::spawn_blocking(move || cache.load(&key)).await {
+                    Ok(Ok(Some(entry))) => ("hit", Some(entry)),
+                    Ok(Ok(None)) => ("miss", None),
+                    _ => ("invalid", None),
+                }
+            }
+            _ => ("unavailable", None),
+        };
+        {
+            let mut job = app.status.lock().expect("job status");
+            job.cache_state = lookup;
+            if cancel.is_cancelled() {
+                finish(&mut job, JobStatus::Cancelled);
+                return;
+            }
+            if let Some(entry) = cached {
+                cache_details(&mut job, &entry);
+                job.stage = "cache";
+                job.stage_started = job.started;
+                finish(&mut job, JobStatus::Done { text: entry.text });
+                return;
+            }
+        }
+        let started = Instant::now();
+        let result = run(&app, &req, &url, id, &cancel).await;
+        let original_ms = millis(started.elapsed());
+        // Check the effective configuration again before publishing a cache entry.
+        let unchanged = if matches!(result, JobStatus::Done { .. }) && !cancel.is_cancelled() {
+            if key.is_some() {
+                cache_key(&app, &req, &url).await == key
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        // Serialize final publication with cancellation. The slot stays occupied.
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut job = app.status.lock().expect("job status");
+            if !cancel.is_cancelled() {
+                if let JobStatus::Done { ref text } = result {
+                    job.cache_saved = Some(false);
+                    if let (Some(cache), Some(key), true) = (&app.cache, &key, unchanged) {
+                        if let Ok(entry) = cache.save(key, text, original_ms) {
+                            cache_details(&mut job, &entry);
+                            job.cache_saved = Some(true);
+                        }
+                    }
+                }
+            }
+            finish(&mut job, result);
+        })
+        .await;
     }
 
     async fn status(State(app): State<Arc<App>>) -> Json<Snapshot> {
@@ -519,10 +647,19 @@ mod linux {
         let mut idle = Job::new(0, "whisper");
         idle.status = JobStatus::Idle;
         idle.finished = Some(idle.started);
+        let cache = settings
+            .cache_dir
+            .clone()
+            .or_else(Cache::default_root)
+            .and_then(|path| Cache::open(path).ok());
+        if cache.is_none() {
+            eprintln!("Cache Web indisponible : les transcriptions ne seront pas conservees.");
+        }
         let state = Arc::new(App {
             settings,
             cli,
             status: Mutex::new(idle),
+            cache,
         });
         let router = Router::new()
             .route(

@@ -49,6 +49,8 @@ def main():
 import os, pathlib, subprocess, sys, time
 assert os.environ['GOTOO_VID2TXT_WEB_EVENTS'] == '1'
 args = sys.argv[1:]
+with (pathlib.Path(__file__).parent / 'invocations').open('a') as log:
+    log.write('run\\n')
 assert args[0] == 'transcribe'
 assert args[1] == 'https://www.youtube.com/watch?v=7Yx_7byZiFU'
 assert args[args.index('--exporter') + 1] == 'txt'
@@ -84,7 +86,13 @@ emit('GOTOO_WEB_STAGE export')
 pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script>non exécuté</script>\\n', encoding='utf-8')
 ''', encoding='utf-8')
         cli.chmod(0o700)
-        server = subprocess.Popen([str(args.binary.resolve()), '--cli-bin', str(cli)])
+        model = Path(root) / 'model.bin'
+        model.write_bytes(b'model-v1')
+        cache = Path(root) / 'cache'
+        launch = [str(args.binary.resolve()), '--cli-bin', str(cli),
+                  '--yt-dlp-bin', str(cli), '--ffmpeg-bin', str(cli),
+                  '--whisper-bin', str(cli), '--model', str(model), '--cache-dir', str(cache)]
+        server = subprocess.Popen(launch)
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -130,10 +138,58 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert result['text'] == 'Texte de test <script>non exécuté</script>\n'
             assert result['elapsed_ms'] >= 1900
             assert result['stage'] == 'export'
+            assert result['cache_state'] == 'miss' and result['cache_saved'] is True
+            assert len(list(cache.glob('*.json'))) == 1
+            assert cache.stat().st_mode & 0o777 == 0o700
+            entry = next(cache.glob('*.json'))
+            assert entry.stat().st_mode & 0o777 == 0o600
+            counter = Path(root) / 'invocations'
+            assert len(counter.read_text().splitlines()) == 1
+            assert request('/api/transcribe', {**PAYLOAD, 'url': 'https://www.youtube.com/watch?v=7Yx_7byZiFU'})[0] == 202
+            hit = wait_state('done')
+            assert hit['cache_state'] == 'hit' and hit['text'] == result['text']
+            assert hit['cache_original_ms'] == result['cache_original_ms']
+            assert hit['cuda'] is False
+            assert len(counter.read_text().splitlines()) == 1
+            # Verify persistence across server restart.
+            server.send_signal(signal.SIGINT)
+            server.wait(timeout=5)
+            server = subprocess.Popen(launch)
+            deadline = time.monotonic() + 10
+            while True:
+                assert server.poll() is None
+                try:
+                    if request('/')[0] == 200:
+                        break
+                except urllib.error.URLError:
+                    pass
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            assert request('/api/transcribe', PAYLOAD)[0] == 202
+            hit = wait_state('done')
+            assert hit['cache_state'] == 'hit'
+            assert len(counter.read_text().splitlines()) == 1
+            assert request('/api/transcribe', {**PAYLOAD, 'refresh': True})[0] == 202
+            fresh = wait_state('done')
+            assert fresh['cache_state'] == 'bypass' and fresh['cache_saved'] is True
+            assert len(counter.read_text().splitlines()) == 2
+            # Corrupt entry is not trusted.
+            entry.write_text('broken', encoding='utf-8')
+            assert request('/api/transcribe', PAYLOAD)[0] == 202
+            repaired = wait_state('done')
+            assert repaired['cache_state'] == 'invalid' and repaired['cache_saved'] is True
+            assert len(counter.read_text().splitlines()) == 3
+            # Model content change invalidates the previous key.
+            model.write_bytes(b'model-v2')
+            assert request('/api/transcribe', PAYLOAD)[0] == 202
+            result = wait_state('done')
+            assert result['cache_state'] == 'miss' and result['cache_saved'] is True
+            assert len(counter.read_text().splitlines()) == 4
             assert request('/api/cancel', {'job_id': result['job_id']})[0] == 409
             assert request('/api/transcribe', {**PAYLOAD, 'mode': 'youtube'})[0] == 202
             failed = wait_state('failed')
             assert 'text' not in failed
+            assert len(list(cache.glob('*.json'))) == 2
             assert request('/api/transcribe', {**PAYLOAD, 'mode': 'auto'})[0] == 202
             wait_state('done')
             assert request('/api/transcribe', {**PAYLOAD, 'language': 'en'})[0] == 202
@@ -153,6 +209,7 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
             cancelled = wait_state('cancelled')
             assert 'text' not in cancelled
+            assert len(list(cache.glob('*.json'))) == 3
             assert not workspace.exists(), 'Private job directory leaked'
             # The runner may not reap an orphan immediately; a zombie is not
             # executing. Reject a live descendant after group cancellation.
@@ -168,8 +225,8 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             else:
                 raise AssertionError('Cancellation left a live descendant')
             assert request('/api/transcribe', PAYLOAD)[0] == 202
-            wait_state('done')
-            print('WEB-P0.2 HTTP smoke: PASS')
+            assert wait_state('done')['cache_state'] == 'hit'
+            print('WEB-P0.2 HTTP smoke + persistent cache: PASS')
         finally:
             if server.poll() is None:
                 server.send_signal(signal.SIGINT)

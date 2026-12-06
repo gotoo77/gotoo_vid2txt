@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const labels = {
   preparation: 'Préparation',
   captions: 'Recherche des sous-titres',
-  acquisition: 'Acquisition YouTube',
+  acquisition: 'Acquisition de la vidéo',
   normalization: 'Normalisation audio',
   whisper: 'Transcription Whisper',
   export: 'Export de la transcription',
@@ -16,7 +16,17 @@ let jobId = 0;
 function controls(running) {
   busy = running;
   for (const id of ['url', 'mode', 'language', 'start', 'refresh']) $(id).disabled = running;
+  updateMode();
 }
+function updateMode() {
+  const facebook = /^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test($('url').value);
+  $('mode').querySelector('[value="youtube"]').disabled = facebook;
+  if (facebook && $('mode').value === 'youtube') $('mode').value = 'whisper';
+  $('mode-help').textContent = facebook
+    ? 'Facebook Reels : Whisper ou Auto utilisent l’audio. Les sous-titres YouTube sont indisponibles.'
+    : 'YouTube : les trois sources sont disponibles. Facebook Reels : Whisper ou Auto (audio), sans sous-titres YouTube.';
+}
+$('url').addEventListener('input', updateMode);
 function showStatus(message, error = false) {
   $('status').textContent = message;
   $('status').classList.toggle('error', error);
@@ -73,9 +83,9 @@ function renderMonitor(s) {
     addStage(s.stage, running ? 'active' : s.state === 'done' ? 'done' : s.state, duration(s.stage_elapsed_ms));
   }
   if (running) {
-    const planned = s.mode === 'youtube' || (s.stage === 'captions' && s.mode === 'auto')
+    const planned = s.mode === 'youtube' || (s.stage === 'captions' && s.captions_possible)
       ? ['captions', 'export']
-      : [...(s.mode === 'auto' ? ['captions'] : []), 'acquisition', 'normalization', 'whisper', 'export'];
+      : [...(s.captions_possible ? ['captions'] : []), 'acquisition', 'normalization', 'whisper', 'export'];
     const seen = new Set([...s.history.map(item => item.stage), s.stage]);
     if (s.stage !== 'export') {
       for (const stage of planned) if (!seen.has(stage)) addStage(stage, 'pending', 'En attente');

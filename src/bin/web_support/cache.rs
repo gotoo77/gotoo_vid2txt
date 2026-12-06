@@ -211,3 +211,64 @@ impl Cache {
         Ok(entry)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_key(url: &str, language: &str, mode: &str) -> String {
+        // Fixed relative config paths and bytes make this fixture independent of
+        // checkout location. These files are fingerprinted, never executed.
+        let file = PathBuf::from("tests/fixtures/web/cache-key-v1.bin");
+        Cache::key(
+            &file,
+            None,
+            Overrides {
+                yt_dlp_bin: Some(file.clone()),
+                ffmpeg_bin: Some(file.clone()),
+                whisper_bin: Some(file.clone()),
+                model: Some(file.clone()),
+                ..Overrides::default()
+            },
+            url,
+            language,
+            mode,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn historical_youtube_v1_key_is_preserved() {
+        assert_eq!(
+            fixture_key(
+                "https://www.youtube.com/watch?v=7Yx_7byZiFU",
+                "fr",
+                "whisper"
+            ),
+            "8ebecb07a36b6c4cbd269e71bfe9117543b555ab8d5c648a82bb2a69d37822d5"
+        );
+    }
+
+    #[test]
+    fn platform_id_language_and_method_separate_keys() {
+        let facebook = "https://www.facebook.com/reel/2293031198220525";
+        let base = fixture_key(facebook, "fr", "whisper");
+        for (url, language, mode) in [
+            (
+                "https://www.facebook.com/reel/2293031198220526",
+                "fr",
+                "whisper",
+            ),
+            ("https://www.facebook.com/reel/0001", "fr", "whisper"),
+            (
+                "https://www.youtube.com/watch?v=22930311982",
+                "fr",
+                "whisper",
+            ),
+            (facebook, "en", "whisper"),
+            (facebook, "fr", "auto"),
+        ] {
+            assert_ne!(base, fixture_key(url, language, mode));
+        }
+    }
+}

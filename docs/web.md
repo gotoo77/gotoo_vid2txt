@@ -1,4 +1,4 @@
-# WEB-P0.2 + WEB-CACHE-P0.1 - interface Web locale (candidat)
+# WEB-P0.2 + WEB-CACHE-P0.1 + MULTI-P0.1-WEB - interface locale (candidat)
 
 Linux/WSL uniquement. Le navigateur communique avec un serveur Axum lié à
 `127.0.0.1:8780`. Les ressources HTML/CSS/JS sont embarquées dans le binaire.
@@ -18,13 +18,30 @@ Ouvrir http://127.0.0.1:8780 depuis le navigateur (WSL : vérifier le forwarding
 localhost Windows). `--config`, `--ffmpeg-bin` et `--cli-bin` sont également
 acceptés. Par défaut, la CLI est recherchée à côté du binaire Web.
 Les chemins sont fournis au lancement et non par le navigateur. Les modes
-sont Whisper (défaut Web), Auto et sous-titres seuls ; l'export est TXT.
+sont Whisper (défaut Web), Auto et sous-titres YouTube seuls ; l'export est TXT.
+Sur Facebook Reels, Whisper et Auto utilisent le pipeline audio existant,
+sans recherche de sous-titres YouTube. L'IHM désactive « Sous-titres YouTube
+uniquement » pour un Reel valide et revient à Whisper si cette source était
+sélectionnée. Le serveur refuse cette combinaison avant création du job,
+lecture du cache ou lancement de la CLI, même en retranscription forcée.
+Les trois modes YouTube restent disponibles.
 
 ## Contrat et limites
 
 - URL HTTPS YouTube watch, shorts et youtu.be ; canonicalisation en watch
-  avec un identifiant vidéo de onze caractères. Pas de fichiers locaux ni
-  d'URL arbitraires. Pas d'options CLI contrôlées par l'utilisateur Web.
+  avec un identifiant vidéo de onze caractères, règles existantes inchangées.
+- Facebook : uniquement `https://www.facebook.com/reel/<id>`, avec 1 à 32
+  chiffres ASCII. Cette URL exacte est aussi son identité canonique ; les
+  éventuels zéros initiaux sont conservés. Rejet du slash final, de toute
+  query/fragment (même vides), des ports explicites (même 443), de userinfo,
+  des séparateurs/identifiants encodés, segments supplémentaires ou normalisés
+  (`..`), antislashs, espaces/contrôles et autres variantes orthographiques.
+  Le parseur URL existant est utilisé ; le texte brut doit aussi correspondre
+  exactement à la forme autorisée. `/watch`, `fb.watch`, hôtes mobiles,
+  Instagram et autres plateformes ne sont pas pris en charge par le Web.
+- Pas de fichiers locaux ni d'URL arbitraires. Pas d'options CLI contrôlées
+  par l'utilisateur Web. Le contrat CLI, plus général, reste distinct et
+  inchangé ; un succès CLI n'est pas une qualification du Web.
 - Un traitement à la fois ; état courant en mémoire.
   Rafraîchissement HTTP toutes les 600 ms en cours de job, chronomètre,
   historique des étapes, durée et dernière progression observée.
@@ -55,6 +72,9 @@ sont Whisper (défaut Web), Auto et sous-titres seuls ; l'export est TXT.
   téléchargement/disque, pas de sandbox, pas de garantie contre les
   descendants qui quittent le groupe. Ne pas exposer via proxy, tunnel ou
   bind public. N'utiliser que des médias auxquels l'opérateur a accès.
+  L'allowlist d'entrée n'est pas un sandbox réseau de yt-dlp et ne garantit
+  pas une protection SSRF exhaustive. Aucun cookie, authentification ou
+  contournement des restrictions des plateformes n'est ajouté.
 - Le modèle/GPU configurés ne constituent pas une preuve de l'utilisation
   effective de CUDA. Le diagnostic d'initialisation CUDA confirme le backend,
   pas le débit, l'utilisation instantanée du GPU ni le modèle de carte.
@@ -68,7 +88,7 @@ Répertoire privé 0700, fichiers JSON 0600, publication atomique. Utiliser
 un chemin local de confiance. Les résultats restent sur disque jusqu'à
 suppression par l'opérateur ; pas de quota/éviction automatique en P0.1.
 
-La clé SHA-256 couvre l'URL YouTube canonicalisée, la langue demandée, la
+La clé SHA-256 couvre l'URL complète canonicalisée YouTube ou Facebook, la langue demandée, la
 méthode, la configuration effective et le contenu du binaire CLI et des
 outils/modèle applicables. Les fichiers sont relus avant publication pour
 éviter de stocker un résultat sous une identité changée. Les dépendances
@@ -76,6 +96,12 @@ dynamiques et l'environnement interne de wrappers ne sont pas fingerprintés.
 Le cache réutilise un instantané antérieur : aucun contrôle réseau de
 fraîcheur des vidéos/sous-titres. Cocher « Retranscrire » pour l'actualiser.
 Les résultats historiques sans provenance ne sont pas importés.
+La formule et la version 1 des clés restent inchangées : les hôtes et chemins
+complets séparent déjà les plateformes. Aucune migration, invalidation globale
+ni purge ; les entrées YouTube compatibles restent réutilisables. Un binaire
+CLI recompilé dont les octets changent invalide normalement son ancienne
+empreinte, selon le contrat existant. Une fixture fige explicitement une clé
+YouTube de référence calculée avant cette extension.
 
 HIT : aucun lancement CLI/yt-dlp/Whisper, durée originale et date affichées.
 MISS, entrée invalide, bypass et indisponibilité sont visibles. En cas
@@ -91,13 +117,90 @@ Exécuter les validations habituelles avec le lockfile actualisé et :
 ```sh
 cargo build --locked --release --bins
 python3 scripts/qa_web.py --binary target/release/gotoo-vid2txt-web
+node scripts/qa_web_ui.js
 ```
 
 Le smoke test utilise une CLI factice. Il vérifie démarrage, assets, contrat
 HTTP, restrictions d'origine, entrées invalides, concurrence, résultat,
 échec/reprise, progression native simulée, filtrage des diagnostics, rejet
-d'un identifiant d'annulation périmé, annulation et redémarrage.
+d'un identifiant d'annulation périmé, annulation et redémarrage. Facebook :
+argv observé pour Whisper/Auto, refus des sous-titres seuls malgré une entrée
+cache candidate valide, MISS/HIT sans nouvelle CLI, bypass, HIT après
+redémarrage, échec/annulation sans publication. La formule v1 est également
+vérifiée par un oracle indépendant dans le QA HTTP. Le test JS utilise les
+assets réels avec un DOM minimal : disponibilité des sources, retour vers
+YouTube, réactivation du formulaire, étapes prévues sans sous-titres Facebook.
+Il ne remplace pas un navigateur réel.
+Le QA HTTP vérifie que le port est libre puis attend le signal de démarrage
+de son propre processus avant toute requête. Si un serveur est déjà présent,
+il échoue sans le contacter ni lancer un second serveur. Pour tester dans ce
+cas sans arrêter le service existant, utiliser la commande en espace réseau
+isolé du relevé de validation.
 Le QA CLI Linux existant vérifie aussi l'émission des marqueurs du pipeline
-réel avec outils injectés. Le test réel WSL avec navigateur Windows et
+réel avec outils injectés, ainsi que Facebook Auto/Whisper sans appel aux
+options de sous-titres/metadata YouTube. Le test réel WSL avec navigateur Windows et
 Whisper CUDA reste une validation séparée. Ne pas déclarer la phase terminée
 avant ces validations.
+
+## Qualification MULTI-P0.1
+
+Base vérifiée : branche cache `feat/vid2txt-web-cache-p01`, commit
+`ca183e705cf334b72c5ecf4fd29e451d364558bf`, non intégrée à `main` au préflight
+du 2026-12-06. Travail : `feat/vid2txt-web-facebook-p01`. Les résultats
+automatisés et limites sont consignés dans [le relevé de validation](validation/web-facebook-p01.md).
+
+**CLI réelle : PASS rapporté par l'opérateur**, avant cette mission (date du
+run non fournie), sur `https://www.facebook.com/reel/2293031198220525`, mode
+Auto, yt-dlp, FFmpeg et Whisper.cpp CUDA avec `ggml-small.bin`. Paramètres
+opérateur : yt-dlp `~/.local/bin/yt-dlp-vid2txt`, Whisper
+`~/dev/whisper.cpp/build-cuda/bin/whisper-cli`, modèle
+`~/dev/whisper.cpp/models/ggml-small.bin`. Aucun changement moteur nécessaire.
+Audio 703,8 s ; acquisition 3,708 s ; audio 2,833 s ; inférence 74,691 s ;
+export 0,087 s ; total 81,321 s ; TXT 2 044 mots / 12 008 octets ; français
+détecté, score 0,9892 ; backend CUDA0 confirmé. Observations d'un seul run,
+sans garantie générale de qualité, compatibilité ni performance ; aucun
+contenu de la transcription n'est conservé dans le dépôt.
+
+**Web réel WSL/navigateur/CUDA : PENDING. MULTI-P0.1 non clôturé.**
+Aucun téléchargement réel n'est lancé par les tests automatisés.
+
+Depuis un terminal opérateur, après compilation, lancer la commande suivante.
+Le contrôle de port échoue si un service occupe déjà 8780 : ne pas arrêter ce
+service automatiquement. Au préflight, une instance existante occupait ce port ;
+les QA HTTP ont donc utilisé un espace réseau isolé et un cache temporaire.
+L'opérateur doit choisir lui-même quand rendre ce port disponible pour le candidat.
+
+```bash
+(
+  set -eu
+  cd "$HOME/dev/gotoo_vid2txt"
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 8780)); s.close()'
+  web_fb_cache="$(mktemp -d /tmp/vid2txt-facebook-web.XXXXXX)"
+  ./target/release/gotoo-vid2txt-web \
+    --cli-bin "$PWD/target/release/gotoo-vid2txt" \
+    --yt-dlp-bin "$HOME/.local/bin/yt-dlp-vid2txt" \
+    --whisper-bin "$HOME/dev/whisper.cpp/build-cuda/bin/whisper-cli" \
+    --model "$HOME/dev/whisper.cpp/models/ggml-small.bin" \
+    --cache-dir "$web_fb_cache"
+)
+```
+
+Ouvrir http://127.0.0.1:8780 dans le navigateur Windows. Vérifier :
+
+1. Sélectionner « Sous-titres YouTube uniquement » sur une URL YouTube,
+   puis coller le Reel qualifié : retour à Whisper, option sous-titres
+   désactivée et aide Facebook visible. Revenir à YouTube : trois modes
+   disponibles. Répéter après fin de traitement.
+2. Choisir Auto et la langue voulue, laisser « Retranscrire » décoché : MISS,
+   acquisition/audio/Whisper/export, chronomètre, annulation disponible,
+   résultat copiable et téléchargeable. Ne pas inclure la transcription dans
+   les preuves Git. « CUDA confirmé » seulement si le diagnostic est observé.
+3. Relancer avec les mêmes URL, langue et mode : HIT, résultat identique,
+   aucune nouvelle inférence annoncée. La preuve d'absence de lancement CLI
+   provient du compteur automatisé ; la seule rapidité ne prouve rien.
+4. Cocher « Retranscrire » : bypass et nouveau calcul. Pour vérifier le HIT
+   persistant manuellement après redémarrage, conserver et réutiliser le même
+   répertoire temporaire privé avec `--cache-dir` (la commande ci-dessus en
+   crée un nouveau à chaque exécution).
+5. Consigner séparément PASS/FAIL réel, navigateur/WSL, mode/langue, états
+   de cache et CUDA observé ou non ; la qualification reste PENDING jusque-là.

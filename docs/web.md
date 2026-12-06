@@ -20,7 +20,7 @@ acceptés. Par défaut, la CLI est recherchée à côté du binaire Web.
 Les chemins sont fournis au lancement et non par le navigateur. Les modes
 sont Whisper (défaut Web), Auto et sous-titres YouTube seuls ; l'export est TXT.
 Sur Facebook Reels, Whisper et Auto utilisent le pipeline audio existant,
-sans recherche de sous-titres YouTube. L'IHM désactive « Sous-titres YouTube
+sans recherche de sous-titres YouTube. L'IHM masque et désactive « Sous-titres YouTube
 uniquement » pour un Reel valide et revient à Whisper si cette source était
 sélectionnée. Le serveur refuse cette combinaison avant création du job,
 lecture du cache ou lancement de la CLI, même en retranscription forcée.
@@ -161,7 +161,7 @@ détecté, score 0,9892 ; backend CUDA0 confirmé. Observations d'un seul run,
 sans garantie générale de qualité, compatibilité ni performance ; aucun
 contenu de la transcription n'est conservé dans le dépôt.
 
-**Web réel WSL/navigateur/CUDA : PENDING. MULTI-P0.1 non clôturé.**
+**Web réel WSL/navigateur/CUDA : PASS opérateur.** Voir le relevé de validation. Intégration Git restante.
 Aucun téléchargement réel n'est lancé par les tests automatisés.
 
 Depuis un terminal opérateur, après compilation, lancer la commande suivante.

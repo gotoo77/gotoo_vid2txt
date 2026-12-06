@@ -79,7 +79,7 @@ download/inference performed by the agent. Follow the isolated-cache operator
 command and checklist in [web.md](../web.md). A fast HIT alone is not proof of
 zero CLI launches; the automated counter provides that evidence.
 
-**MULTI-P0.1 remains open pending real Web qualification.**
+**Initial candidate status:** pending operator qualification. Superseded by the operator validation below.
 
 ## Operator validation - 2026-12-06
 
@@ -90,7 +90,7 @@ zero CLI launches; the automated counter provides that evidence.
 - Cache HIT: 2.2 s, no new inference.
 - Cache persistence after server restart: PASS.
 - Forced retranscription: PASS.
-- Contextual transcription mode selector: PASS.
+- Contextual transcription mode selector: PASS (automated and real browser validation).
 - JavaScript regression tests: PASS.
 - Release build: PASS.
 

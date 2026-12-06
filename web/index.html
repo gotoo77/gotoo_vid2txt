@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gotoo_vid2txt</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header><span class="brand">gotoo_vid2txt</span><span class="pill">Local-first</span></header>
+  <h1>De la vidéo au texte.</h1>
+  <p class="muted">Transcription locale via les outils configurés sur cette machine.</p>
+  <section class="panel">
+    <form id="form">
+      <label for="url">URL YouTube</label>
+      <input id="url" type="url" required maxlength="2048" placeholder="https://www.youtube.com/watch?v=…">
+      <div class="columns">
+        <div><label for="mode">Source</label><select id="mode"><option value="whisper">Audio / Whisper</option><option value="auto">Automatique (sous-titres prioritaires)</option><option value="youtube">Sous-titres uniquement</option></select></div>
+        <div><label for="language">Langue</label><select id="language"><option value="auto">Automatique</option><option value="fr">Français</option><option value="en">Anglais</option><option value="es">Espagnol</option><option value="de">Allemand</option><option value="it">Italien</option><option value="pt">Portugais</option></select></div>
+      </div>
+      <button id="start" type="submit">Transcrire la vidéo</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">Connexion au serveur local…</p>
+    <div id="monitor" hidden>
+      <div class="result-header monitor-heading"><h2>Suivi d'exécution</h2><span id="connection" class="pill"></span></div>
+      <div class="columns metrics-grid">
+        <div><span class="muted">Temps écoulé</span><strong id="elapsed">00:00</strong></div>
+        <div><span class="muted">Backend d'inférence</span><strong id="backend">Non confirmé</strong></div>
+      </div>
+      <ol id="stages" aria-label="Étapes du traitement"></ol>
+      <div id="stage-progress" hidden>
+        <div class="result-header"><span id="progress-label"></span><span id="percent"></span></div>
+        <progress id="progress" aria-label="Progression de l'étape"></progress>
+        <p id="activity" class="muted"></p>
+      </div>
+      <details open><summary>Journal d'exécution</summary><pre id="journal"></pre></details>
+      <button id="cancel" type="button" class="cancel" disabled>Annuler le traitement</button>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="result-header"><h2>Transcription</h2><span id="metrics" class="muted"></span></div>
+    <textarea id="result" readonly rows="15" placeholder="Le texte apparaîtra ici après le traitement."></textarea>
+    <div class="actions"><button id="copy" type="button" disabled>Copier le texte</button><button id="save" type="button" disabled>Exporter .txt</button></div>
+    <p id="feedback" role="status" aria-live="polite"></p>
+  </section>
+  <footer>Un traitement à la fois · Aucun service de transcription distant · Modèle défini au lancement du serveur</footer>
+</main>
+</body>
+</html>

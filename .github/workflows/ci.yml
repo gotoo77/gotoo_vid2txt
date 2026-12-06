@@ -35,10 +35,11 @@ jobs:
       - name: Linux mocked end-to-end CLI tests
         if: runner.os == 'Linux'
         run: |
-          cargo build --locked --release
+          cargo build --locked --release --bins
           bash scripts/qa_cli_linux.sh "$(pwd)/target/release/gotoo-vid2txt"
           bash scripts/qa_captions_linux.sh "$(pwd)/target/release/gotoo-vid2txt"
           python3 scripts/qa_mcp.py --binary "$(pwd)/target/release/gotoo-vid2txt-mcp"
+          python3 scripts/qa_web.py --binary "$(pwd)/target/release/gotoo-vid2txt-web"
 
   book:
     runs-on: ubuntu-latest

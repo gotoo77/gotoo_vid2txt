@@ -30,13 +30,21 @@ set -euo pipefail
 [[ "${MOCK_FAIL_WHISPER:-0}" != 1 ]] || exit 72
 if [[ "${1:-}" == --help ]]; then echo 'whisper-mock help'; exit 0; fi
 prefix=""
+progress=0
 while (($#)); do
   case "$1" in
+    --print-progress) progress=1; shift ;;
     --output-file) prefix="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
 [[ -n "$prefix" ]] || exit 73
+if [[ "${GOTOO_VID2TXT_WEB_EVENTS:-0}" == 1 ]]; then
+  [[ "$progress" == 1 ]] || exit 76
+  echo 'whisper_print_progress_callback: progress =  37%' >&2
+else
+  [[ "$progress" == 0 ]] || exit 77
+fi
 printf 'Bonjour de la simulation.\n' > "${prefix}.txt"
 MOCK
 cat > "$root/bin/yt-dlp-mock" <<'MOCK'
@@ -84,6 +92,20 @@ PY
 printf 'PASS: remote JSON contract\n'
 grep -Fxq -- '--ignore-config' "$root/yt-args.log" || { echo 'FAIL: yt-dlp config isolation' >&2; exit 1; }
 echo 'PASS: yt-dlp config isolation'
+
+GOTOO_VID2TXT_WEB_EVENTS=1 run 'https://www.youtube.com/shorts/QoPPlTBY4ls' "${common[@]}" --transcript-source whisper --output "$root/web-events.txt"
+python3 - "$root/stderr.log" <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+assert [line for line in lines if line.startswith("GOTOO_WEB_STAGE ")] == [
+    "GOTOO_WEB_STAGE acquisition",
+    "GOTOO_WEB_STAGE normalization",
+    "GOTOO_WEB_STAGE whisper",
+    "GOTOO_WEB_STAGE export",
+]
+assert "whisper_print_progress_callback: progress =  37%" in lines
+PY
+echo 'PASS: real CLI stage markers and opt-in Whisper progress'
 
 if run "$root/video.mp4" "${common[@]}" --output "$root/local.txt"; then
   echo 'FAIL: implicit overwrite' >&2; exit 1

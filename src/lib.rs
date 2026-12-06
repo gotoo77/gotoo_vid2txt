@@ -15,4 +15,7 @@ pub mod registry;
 pub mod transcription;
 pub mod youtube_captions;
 
+#[cfg(target_os = "linux")]
+pub mod mcp;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

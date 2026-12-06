@@ -1,6 +1,6 @@
 # gotoo_vid2txt
 
-**Statut : phase 1 alpha candidate, non compilée dans l'environnement de préparation. Pas une release production.**
+**Statut : CLI alpha et prototype Vid2txt-MCP v0.1 testé sur Linux/WSL. Pas une release production.**
 
 Outil Rust local-first de conversion de médias en texte, conçu autour d'un pipeline de backends remplaçables. Aucune API de transcription distante n'est requise par les implémentations actuelles.
 
@@ -13,7 +13,20 @@ Outil Rust local-first de conversion de médias en texte, conçu autour d'un pip
 | Transcription | `whisper_cpp` (CLI) | Aucune en production, trait remplaçable et testé avec des doubles |
 | Export | `txt` | `json` |
 
-Symphonia, Candle, les autres STT et un serveur MCP sont **des propositions futures, non implémentées**. Aucun backend de secours n'est choisi silencieusement.
+Symphonia, Candle et les autres STT sont **des propositions futures, non implémentées**. Le serveur MCP stdio est disponible via un binaire séparé, avec deux outils et des limites explicites ; aucun backend de secours n'est choisi silencieusement.
+
+## Utilisation par un agent MCP
+
+```sh
+cargo build --locked --release --bins
+codex mcp add vid2txt -- /chemin/absolu/gotoo-vid2txt-mcp \
+  --yt-dlp-bin /chemin/absolu/yt-dlp-autonome
+```
+
+Outils `video_info` et `transcribe` (sous-titres prioritaires, fallback Whisper
+si modèle installé), URL YouTube publiques uniquement. Serveur MCP Linux/WSL ;
+CLI historique conservée. [Installation, contrats et sécurité](docs/mcp.md),
+[preuves et résultats de validation](docs/mcp-validation.md).
 
 ## Exemple direct
 

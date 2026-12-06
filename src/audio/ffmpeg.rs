@@ -7,7 +7,7 @@ pub struct Ffmpeg {
 }
 
 impl Ffmpeg {
-    fn command(&self, source: &Path, destination: &Path) -> Command {
+    pub(crate) fn command(&self, source: &Path, destination: &Path) -> Command {
         let mut cmd = Command::new(&self.executable);
         cmd.arg("-nostdin")
             .arg("-hide_banner")

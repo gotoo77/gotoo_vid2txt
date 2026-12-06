@@ -10,13 +10,17 @@ Le package expose `gotoo_vid2txt::pipeline::Pipeline` et les traits `Acquisition
 - JSON `schema_version = 1`, `backend`, `language`, `text`, `segments`, `warnings`.
 - Les segments restent vides pour le premier adaptateur Whisper CLI (mode TXT), ne pas inventer les horodatages.
 
-## Préparer MCP sans le coder prématurément
+## MCP stdio v0.1 implémenté
 
-Futur binaire `gotoo-vid2txt-mcp` via le SDK officiel Rust `rmcp`, transport `stdio`, avec par exemple :
+Binaire `gotoo-vid2txt-mcp` via le SDK officiel Rust `rmcp`, transport `stdio`,
+sur Linux/WSL. Deux outils : `video_info` et `transcribe` ; URL YouTube publiques
+uniquement. Contrats typés, schémas, provenance, timestamps absolus, exécution
+bornée et filtrage d'intervalles. `transcript_get` reporté : aucun stockage de
+session n'est introduit.
 
-1. `vid2txt_capabilities` : backends disponibles, modèles vérifiés, formats.
-2. `vid2txt_transcribe` : requête explicitement bornée, résultat avec ID/artefact.
-3. `vid2txt_job_status` et `vid2txt_cancel` : **uniquement si** support de tâches asynchrones effectivement implémenté.
+Voir [installation, configuration Codex et contrats](mcp.md) et
+[preuves et résultats](mcp-validation.md). Les éventuels outils de statut/tâches
+asynchrones, autres transports et autres moteurs restent futurs.
 
 Contrat distinct de l'API Rust : JSON Schema versionné avec champs validés, limites et politique d'autorisations. Éviter de transformer les erreurs de sous-processus en chaînes de texte non filtrées destinées au LLM.
 

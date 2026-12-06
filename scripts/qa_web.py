@@ -16,6 +16,7 @@ from pathlib import Path
 BASE = 'http://127.0.0.1:8780'
 PAYLOAD = {'url': 'https://youtu.be/7Yx_7byZiFU?si=discard', 'mode': 'whisper', 'language': 'fr'}
 FACEBOOK = 'https://www.facebook.com/reel/2293031198220525'
+INSTAGRAM = 'https://www.instagram.com/reels/DaxwLfnMZEU/'
 
 
 def legacy_key(cli, model, url, language, mode):
@@ -103,7 +104,8 @@ with (pathlib.Path(__file__).parent / 'argv.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\\n')
 assert args[0] == 'transcribe'
 assert args[1] in ('https://www.youtube.com/watch?v=7Yx_7byZiFU',
-                   'https://www.facebook.com/reel/2293031198220525')
+                   'https://www.facebook.com/reel/2293031198220525',
+                   'https://www.instagram.com/reels/DaxwLfnMZEU/')
 assert args[args.index('--source') + 1] == 'yt-dlp'
 assert args[args.index('--exporter') + 1] == 'txt'
 language = args[args.index('--language') + 1]
@@ -114,7 +116,7 @@ def emit(line):
 if (pathlib.Path(__file__).parent / 'fail').exists():
     sys.exit(7)
 if mode == 'youtube':
-    assert 'youtube.com' in args[1], 'Facebook must never reach captions mode'
+    assert 'youtube.com' in args[1], 'Non-YouTube URL must never reach captions mode'
     emit('GOTOO_WEB_STAGE captions')
     time.sleep(0.5)
     sys.exit(7)
@@ -283,107 +285,125 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert request('/api/transcribe', PAYLOAD)[0] == 202
             assert wait_state('done')['cache_state'] == 'hit'
 
-            # Facebook input allowlist is enforced before job/cache admission.
-            fb = {**PAYLOAD, 'url': FACEBOOK}
-            before = len(counter.read_text().splitlines())
-            previous = json.loads(request('/api/status')[1])
-            for url in [FACEBOOK + '/', FACEBOOK + '?', FACEBOOK + '#',
-                        FACEBOOK.replace('www.facebook.com', 'm.facebook.com'),
-                        FACEBOOK.replace('www.facebook.com', 'www.facebook.com:443'),
-                        FACEBOOK.replace('/reel/', '/watch/'),
-                        'https://fb.watch/2293031198220525',
-                        'https://www.facebook.com/reel/%31',
-                        'https://www.facebook.com/other/../reel/1']:
-                assert request('/api/transcribe', {**fb, 'url': url})[0] == 400, url
-            # Seed a structurally valid legacy captions-mode record. Rejection
-            # must happen even if that cache key can produce a HIT.
-            forbidden_key = legacy_key(cli, model, FACEBOOK, 'fr', 'youtube')
-            forbidden = cache / (forbidden_key + '.json')
-            forbidden.write_text(json.dumps({'key': forbidden_key, 'text': 'MUST NOT BE REUSED',
-                                             'original_ms': 1, 'created_unix': 1}))
-            forbidden.chmod(0o600)
-            for refresh in (False, True):
-                code, error, _ = request('/api/transcribe', {**fb, 'mode': 'youtube', 'refresh': refresh})
-                assert code == 400 and b'YouTube' in error
-                assert json.loads(request('/api/status')[1]) == previous
-                assert len(counter.read_text().splitlines()) == before
-            forbidden.unlink()
+            cases = [
+                (FACEBOOK, 'Facebook Reels', [
+                    FACEBOOK + '/', FACEBOOK + '?', FACEBOOK + '#',
+                    FACEBOOK.replace('www.facebook.com', 'm.facebook.com'),
+                    FACEBOOK.replace('www.facebook.com', 'www.facebook.com:443'),
+                    FACEBOOK.replace('/reel/', '/watch/'),
+                    'https://fb.watch/2293031198220525',
+                    'https://www.facebook.com/reel/%31',
+                    'https://www.facebook.com/other/../reel/1',
+                ]),
+                (INSTAGRAM, 'Instagram Reels', [
+                    INSTAGRAM.rstrip('/'),
+                    INSTAGRAM + '?', INSTAGRAM + '#',
+                    INSTAGRAM + '?igsh=x',
+                    INSTAGRAM.replace('/reels/', '/reel/'),
+                    INSTAGRAM.replace('/reels/', '/p/'),
+                    INSTAGRAM.replace('www.instagram.com', 'instagram.com'),
+                    INSTAGRAM.replace('www.instagram.com', 'www.instagram.com:443'),
+                    INSTAGRAM.replace('www.instagram.com', 'www.instagram.com.evil.test'),
+                    INSTAGRAM.replace('DaxwLfnMZEU', '%44axwLfnMZEU'),
+                    INSTAGRAM.replace('/reels/', '/other/../reels/'),
+                ]),
+            ]
+            for platform_url, platform_label, invalid_urls in cases:
+                # Platform input allowlist is enforced before job/cache admission.
+                media = {**PAYLOAD, 'url': platform_url}
+                before = len(counter.read_text().splitlines())
+                previous = json.loads(request('/api/status')[1])
+                for url in invalid_urls:
+                    assert request('/api/transcribe', {**media, 'url': url})[0] == 400, url
+                # Seed a structurally valid legacy captions-mode record. Rejection
+                # must happen even if that cache key can produce a HIT.
+                forbidden_key = legacy_key(cli, model, platform_url, 'fr', 'youtube')
+                forbidden = cache / (forbidden_key + '.json')
+                forbidden.write_text(json.dumps({'key': forbidden_key, 'text': 'MUST NOT BE REUSED',
+                                                 'original_ms': 1, 'created_unix': 1}))
+                forbidden.chmod(0o600)
+                for refresh in (False, True):
+                    code, error, _ = request('/api/transcribe', {**media, 'mode': 'youtube', 'refresh': refresh})
+                    assert code == 400 and b'YouTube' in error
+                    assert json.loads(request('/api/status')[1]) == previous
+                    assert len(counter.read_text().splitlines()) == before
+                forbidden.unlink()
 
-            assert request('/api/transcribe', fb)[0] == 202
-            fb_result = wait_state('done')
-            assert fb_result['cache_state'] == 'miss' and fb_result['cache_saved'] is True
-            assert fb_result['text'] == result['text']
-            fb_entry = cache / (legacy_key(cli, model, FACEBOOK, 'fr', 'whisper') + '.json')
-            assert fb_entry.is_file()
-            assert request('/api/transcribe', fb)[0] == 202
-            hit = wait_state('done')
-            assert hit['cache_state'] == 'hit' and hit['text'] == fb_result['text']
-            assert len(counter.read_text().splitlines()) == before + 1
-            server.send_signal(signal.SIGINT)
-            server.wait(timeout=5)
-            server = start_server(launch)
-            deadline = time.monotonic() + 10
-            while True:
-                assert server.poll() is None
-                try:
-                    if request('/')[0] == 200:
+                assert request('/api/transcribe', media)[0] == 202
+                media_result = wait_state('done')
+                assert media_result['cache_state'] == 'miss' and media_result['cache_saved'] is True
+                assert media_result['text'] == result['text']
+                media_entry = cache / (legacy_key(cli, model, platform_url, 'fr', 'whisper') + '.json')
+                assert media_entry.is_file()
+                assert request('/api/transcribe', media)[0] == 202
+                hit = wait_state('done')
+                assert hit['cache_state'] == 'hit' and hit['text'] == media_result['text']
+                assert len(counter.read_text().splitlines()) == before + 1
+                server.send_signal(signal.SIGINT)
+                server.wait(timeout=5)
+                server = start_server(launch)
+                deadline = time.monotonic() + 10
+                while True:
+                    assert server.poll() is None
+                    try:
+                        if request('/')[0] == 200:
+                            break
+                    except urllib.error.URLError:
+                        pass
+                    assert time.monotonic() < deadline
+                    time.sleep(0.1)
+                assert request('/api/transcribe', media)[0] == 202
+                assert wait_state('done')['cache_state'] == 'hit'
+                assert len(counter.read_text().splitlines()) == before + 1
+                assert request('/api/transcribe', {**media, 'refresh': True})[0] == 202
+                assert wait_state('done')['cache_state'] == 'bypass'
+                assert len(counter.read_text().splitlines()) == before + 2
+                assert request('/api/transcribe', {**media, 'mode': 'auto'})[0] == 202
+                auto = wait_state('done')
+                assert auto['cache_state'] == 'miss' and auto['cache_saved'] is True
+                assert auto['captions_possible'] is False
+                assert request('/api/transcribe', {**media, 'mode': 'auto'})[0] == 202
+                assert wait_state('done')['cache_state'] == 'hit'
+                assert len(counter.read_text().splitlines()) == before + 3
+                observed = [json.loads(line) for line in (Path(root) / 'argv.jsonl').read_text().splitlines()][before:]
+                assert len(observed) == 3
+                for argv, mode in zip(observed, ('whisper', 'whisper', 'auto')):
+                    assert argv[:2] == ['transcribe', platform_url]
+                    assert argv[argv.index('--transcript-source') + 1] == mode
+                    assert argv[argv.index('--language') + 1] == 'fr'
+
+                # Neither a CLI error nor cancellation publishes a platform entry.
+                records = set(cache.glob('*.json'))
+                fail = Path(root) / 'fail'
+                fail.touch()
+                media_en = {**media, 'language': 'en'}
+                assert request('/api/transcribe', media_en)[0] == 202
+                failed = wait_state('failed')
+                assert 'text' not in failed and set(cache.glob('*.json')) == records
+                fail.unlink()
+                assert request('/api/transcribe', media_en)[0] == 202
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    running = wait_state('running')
+                    if running['percent'] == 37:
                         break
-                except urllib.error.URLError:
-                    pass
-                assert time.monotonic() < deadline
-                time.sleep(0.1)
-            assert request('/api/transcribe', fb)[0] == 202
-            assert wait_state('done')['cache_state'] == 'hit'
-            assert len(counter.read_text().splitlines()) == before + 1
-            assert request('/api/transcribe', {**fb, 'refresh': True})[0] == 202
-            assert wait_state('done')['cache_state'] == 'bypass'
-            assert len(counter.read_text().splitlines()) == before + 2
-            assert request('/api/transcribe', {**fb, 'mode': 'auto'})[0] == 202
-            auto = wait_state('done')
-            assert auto['cache_state'] == 'miss' and auto['cache_saved'] is True
-            assert auto['captions_possible'] is False
-            assert request('/api/transcribe', {**fb, 'mode': 'auto'})[0] == 202
-            assert wait_state('done')['cache_state'] == 'hit'
-            assert len(counter.read_text().splitlines()) == before + 3
-            observed = [json.loads(line) for line in (Path(root) / 'argv.jsonl').read_text().splitlines()][before:]
-            assert len(observed) == 3
-            for argv, mode in zip(observed, ('whisper', 'whisper', 'auto')):
-                assert argv[:2] == ['transcribe', FACEBOOK]
-                assert argv[argv.index('--transcript-source') + 1] == mode
-                assert argv[argv.index('--language') + 1] == 'fr'
-
-            # Neither a CLI error nor cancellation publishes a Facebook entry.
-            records = set(cache.glob('*.json'))
-            fail = Path(root) / 'fail'
-            fail.touch()
-            fb_en = {**fb, 'language': 'en'}
-            assert request('/api/transcribe', fb_en)[0] == 202
-            failed = wait_state('failed')
-            assert 'text' not in failed and set(cache.glob('*.json')) == records
-            fail.unlink()
-            assert request('/api/transcribe', fb_en)[0] == 202
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                running = wait_state('running')
-                if running['percent'] == 37:
-                    break
-                time.sleep(0.05)
-            else:
-                raise AssertionError('Facebook cancellation fixture did not start')
-            assert running['cache_state'] == 'miss'
-            workspace = Path((Path(root) / 'workspace.path').read_text())
-            assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
-            assert 'text' not in wait_state('cancelled')
-            assert set(cache.glob('*.json')) == records and not workspace.exists()
-            assert len(counter.read_text().splitlines()) == before + 5
-            assert request('/api/transcribe', fb)[0] == 202
-            assert wait_state('done')['cache_state'] == 'hit'
-            assert len(counter.read_text().splitlines()) == before + 5
-            code, html, headers = request('/')
-            assert code == 200 and b'Facebook Reels' in html and b'mode-help' in html
-            assert 'Access-Control-Allow-Origin' not in headers
-            assert request('/api/transcribe', fb, {'Origin': 'http://evil.test'})[0] == 403
-            print('WEB-P0.2 + MULTI-P0.1 HTTP/cache/argv (injected CLI): PASS')
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError('Platform cancellation fixture did not start')
+                assert running['cache_state'] == 'miss'
+                workspace = Path((Path(root) / 'workspace.path').read_text())
+                assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
+                assert 'text' not in wait_state('cancelled')
+                assert set(cache.glob('*.json')) == records and not workspace.exists()
+                assert len(counter.read_text().splitlines()) == before + 5
+                assert request('/api/transcribe', media)[0] == 202
+                assert wait_state('done')['cache_state'] == 'hit'
+                assert len(counter.read_text().splitlines()) == before + 5
+                code, html, headers = request('/')
+                assert code == 200 and platform_label.encode() in html and b'mode-help' in html
+                assert 'Access-Control-Allow-Origin' not in headers
+                assert request('/api/transcribe', media, {'Origin': 'http://evil.test'})[0] == 403
+            print('WEB-P0.2 + Facebook + Instagram HTTP/cache/argv (injected CLI): PASS')
         finally:
             if server.poll() is None:
                 server.send_signal(signal.SIGINT)

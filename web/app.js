@@ -19,17 +19,21 @@ function controls(running) {
   updateMode();
 }
 function updateMode() {
-  const facebook = /^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test($('url').value);
+  const url = $('url').value;
+  const facebook = /^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test(url);
+  const instagram = /^https:\/\/www\.instagram\.com\/reels\/[A-Za-z0-9_-]{11}\/$/.test(url);
+  const platform = facebook ? 'Facebook Reels' : instagram ? 'Instagram Reels' : null;
+  const audioOnly = platform !== null;
   const captions = $('mode').querySelector('[value="youtube"]');
-  captions.disabled = facebook;
-  captions.hidden = facebook;
-  $('mode').querySelector('[value="auto"]').textContent = facebook
+  captions.disabled = audioOnly;
+  captions.hidden = audioOnly;
+  $('mode').querySelector('[value="auto"]').textContent = audioOnly
     ? 'Automatique (audio / Whisper)'
     : 'Automatique (sous-titres sur YouTube)';
-  if (facebook && $('mode').value === 'youtube') $('mode').value = 'whisper';
-  $('mode-help').textContent = facebook
-    ? 'Facebook Reels : les deux modes utilisent l’audio avec Whisper.'
-    : 'YouTube : les trois sources sont disponibles. Facebook Reels : Whisper ou Auto (audio), sans sous-titres YouTube.';
+  if (audioOnly && $('mode').value === 'youtube') $('mode').value = 'whisper';
+  $('mode-help').textContent = audioOnly
+    ? platform + ' : les deux modes utilisent l’audio avec Whisper.'
+    : 'YouTube : les trois sources sont disponibles. Facebook et Instagram Reels : Whisper ou Auto (audio), sans sous-titres YouTube.';
 }
 $('url').addEventListener('input', updateMode);
 function showStatus(message, error = false) {

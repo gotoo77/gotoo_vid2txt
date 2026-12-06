@@ -1,4 +1,4 @@
-# WEB-P0.2 + WEB-CACHE-P0.1 + MULTI-P0.1-WEB - interface locale (candidat)
+# WEB-P0.2 + WEB-CACHE-P0.1 + MULTI-P0.2-WEB - interface locale (candidat)
 
 Linux/WSL uniquement. Le navigateur communique avec un serveur Axum lié à
 `127.0.0.1:8780`. Les ressources HTML/CSS/JS sont embarquées dans le binaire.
@@ -19,7 +19,7 @@ localhost Windows). `--config`, `--ffmpeg-bin` et `--cli-bin` sont également
 acceptés. Par défaut, la CLI est recherchée à côté du binaire Web.
 Les chemins sont fournis au lancement et non par le navigateur. Les modes
 sont Whisper (défaut Web), Auto et sous-titres YouTube seuls ; l'export est TXT.
-Sur Facebook Reels, Whisper et Auto utilisent le pipeline audio existant,
+Sur Facebook et Instagram Reels, Whisper et Auto utilisent le pipeline audio existant,
 sans recherche de sous-titres YouTube. L'IHM masque et désactive « Sous-titres YouTube
 uniquement » pour un Reel valide et revient à Whisper si cette source était
 sélectionnée. Le serveur refuse cette combinaison avant création du job,
@@ -38,7 +38,13 @@ Les trois modes YouTube restent disponibles.
   (`..`), antislashs, espaces/contrôles et autres variantes orthographiques.
   Le parseur URL existant est utilisé ; le texte brut doit aussi correspondre
   exactement à la forme autorisée. `/watch`, `fb.watch`, hôtes mobiles,
-  Instagram et autres plateformes ne sont pas pris en charge par le Web.
+  et autres variantes Facebook ne sont pas pris en charge.
+- Instagram : uniquement `https://www.instagram.com/reels/<id>/`,
+  avec exactement 11 caracteres ASCII alphanumeriques, tirets ou underscores.
+  Le slash final est obligatoire. Le texte brut doit correspondre exactement
+  a cette forme canonique. Les variantes `/reel/`, `/p/`, les parametres,
+  fragments, ports explicites et autres hotes sont exclus.
+- Les autres plateformes ne sont pas prises en charge par le Web.
 - Pas de fichiers locaux ni d'URL arbitraires. Pas d'options CLI contrôlées
   par l'utilisateur Web. Le contrat CLI, plus général, reste distinct et
   inchangé ; un succès CLI n'est pas une qualification du Web.
@@ -88,7 +94,7 @@ Répertoire privé 0700, fichiers JSON 0600, publication atomique. Utiliser
 un chemin local de confiance. Les résultats restent sur disque jusqu'à
 suppression par l'opérateur ; pas de quota/éviction automatique en P0.1.
 
-La clé SHA-256 couvre l'URL complète canonicalisée YouTube ou Facebook, la langue demandée, la
+La clé SHA-256 couvre l'URL complète canonicalisée YouTube, Facebook ou Instagram, la langue demandée, la
 méthode, la configuration effective et le contenu du binaire CLI et des
 outils/modèle applicables. Les fichiers sont relus avant publication pour
 éviter de stocker un résultat sous une identité changée. Les dépendances
@@ -123,13 +129,13 @@ node scripts/qa_web_ui.js
 Le smoke test utilise une CLI factice. Il vérifie démarrage, assets, contrat
 HTTP, restrictions d'origine, entrées invalides, concurrence, résultat,
 échec/reprise, progression native simulée, filtrage des diagnostics, rejet
-d'un identifiant d'annulation périmé, annulation et redémarrage. Facebook :
+d'un identifiant d'annulation périmé, annulation et redémarrage. Facebook et Instagram :
 argv observé pour Whisper/Auto, refus des sous-titres seuls malgré une entrée
 cache candidate valide, MISS/HIT sans nouvelle CLI, bypass, HIT après
 redémarrage, échec/annulation sans publication. La formule v1 est également
 vérifiée par un oracle indépendant dans le QA HTTP. Le test JS utilise les
 assets réels avec un DOM minimal : disponibilité des sources, retour vers
-YouTube, réactivation du formulaire, étapes prévues sans sous-titres Facebook.
+YouTube, réactivation du formulaire, étapes prévues sans sous-titres Facebook ou Instagram.
 Il ne remplace pas un navigateur réel.
 Le QA HTTP vérifie que le port est libre puis attend le signal de démarrage
 de son propre processus avant toute requête. Si un serveur est déjà présent,
@@ -137,7 +143,7 @@ il échoue sans le contacter ni lancer un second serveur. Pour tester dans ce
 cas sans arrêter le service existant, utiliser la commande en espace réseau
 isolé du relevé de validation.
 Le QA CLI Linux existant vérifie aussi l'émission des marqueurs du pipeline
-réel avec outils injectés, ainsi que Facebook Auto/Whisper sans appel aux
+réel avec outils injectés, ainsi que Facebook et Instagram Auto/Whisper sans appel aux
 options de sous-titres/metadata YouTube. Le test réel WSL avec navigateur Windows et
 Whisper CUDA reste une validation séparée. Ne pas déclarer la phase terminée
 avant ces validations.
@@ -161,7 +167,7 @@ détecté, score 0,9892 ; backend CUDA0 confirmé. Observations d'un seul run,
 sans garantie générale de qualité, compatibilité ni performance ; aucun
 contenu de la transcription n'est conservé dans le dépôt.
 
-**Web réel WSL/navigateur/CUDA : PASS opérateur.** Voir le relevé de validation. Intégration Git restante.
+**Web réel WSL/navigateur/CUDA : PASS opérateur.** Voir le relevé de validation. Intégré à main par la PR #7 (`adc0c64`).
 Aucun téléchargement réel n'est lancé par les tests automatisés.
 
 Depuis un terminal opérateur, après compilation, lancer la commande suivante.
@@ -204,3 +210,66 @@ Ouvrir http://127.0.0.1:8780 dans le navigateur Windows. Vérifier :
    crée un nouveau à chaque exécution).
 5. Consigner séparément PASS/FAIL réel, navigateur/WSL, mode/langue, états
    de cache et CUDA observé ou non ; la qualification reste PENDING jusque-là.
+
+
+## Qualification MULTI-P0.2-WEB - Instagram
+
+Date : 2026-12-06.
+Baseline : `adc0c64`.
+Branche : `feat/vid2txt-web-instagram-p01`.
+
+### Qualification CLI réelle
+
+Environnement WSL, RTX 5060, Whisper.cpp CUDA, ggml-small.bin.
+
+| Média | Durée audio | Durée totale | Résultat |
+|---|---:|---:|---|
+| Reel musical | 64,5 s | 12,79 s | PASS technique |
+| Reel avec parole française | 104,4 s | 14,71 s | PASS |
+
+Le second Reel produit 272 mots intelligibles.
+Le premier ne qualifie pas la reconnaissance de parole.
+Aucune mesure WER ni garantie générale de compatibilité.
+
+### Validation automatisée
+
+- RED puis GREEN sur les nouveaux tests Rust et JavaScript : PASS.
+- Rustfmt, cargo check, 65 tests Rust, deux benchmarks : PASS.
+- Clippy strict et compilation release : PASS.
+- QA CLI Facebook et Instagram Auto/Whisper : PASS.
+- QA sous-titres YouTube : PASS.
+- QA HTTP, cache et argv sur les trois plateformes : PASS.
+- QA JavaScript avec les assets réels : PASS.
+- Protection du port occupé : PASS en namespace indépendant.
+
+Le test de protection du port a initialement échoué pendant
+la préparation de sa fixture après le QA HTTP. Il passe sans
+modification du test dans un nouvel espace réseau.
+La cause TCP précise n'a pas été démontrée.
+
+### Qualification Web réelle
+
+PASS opérateur, navigateur Windows et serveur WSL.
+Un troisième Reel Instagram a été traité avec succès.
+
+- Libellé Instagram et disponibilité des modes : PASS.
+- Sous-titres YouTube masqués : PASS.
+- MISS, CUDA confirmé, résultat enregistré : PASS.
+- Transcription intelligible : PASS.
+- HIT sans nouvelle inférence annoncée : PASS.
+- Retranscription forcée, BYPASS et CUDA confirmé : PASS.
+- Retour vers YouTube et Facebook : PASS.
+
+La persistance après redémarrage et l'absence de lancement CLI
+sur HIT sont couvertes par le QA HTTP injecté.
+
+Aucun contenu de transcription ni média conservé dans Git.
+
+### Décision
+
+Qualification fonctionnelle locale : PASS.
+Intégration Git et CI distante : restantes au moment de ce relevé.
+
+Le moteur CLI, MCP, la formule du cache v1 et les dépendances
+restent inchangés. Aucun support générique des sous-titres
+Instagram ni des autres formes d'URL n'est revendiqué.

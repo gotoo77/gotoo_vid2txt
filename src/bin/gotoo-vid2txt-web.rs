@@ -288,6 +288,18 @@ mod linux {
             // (including empty query/fragment or credentials) reach yt-dlp.
             return (raw == canonical).then_some(canonical);
         }
+        if u.host_str() == Some("www.instagram.com") {
+            let id = u.path().strip_prefix("/reels/")?.strip_suffix('/')?;
+            if id.len() != 11
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return None;
+            }
+            let canonical = format!("https://www.instagram.com/reels/{id}/");
+            return (raw == canonical).then_some(canonical);
+        }
         let id = match (u.host_str()?, u.path()) {
             ("youtube.com" | "www.youtube.com" | "m.youtube.com", "/watch") => {
                 let mut ids = u.query_pairs().filter(|(k, _)| k == "v");
@@ -356,7 +368,7 @@ mod linux {
         let Some(url) = canonical_url(&req.url) else {
             return (
                 StatusCode::BAD_REQUEST,
-                "URL HTTPS YouTube ou Facebook Reels invalide",
+                "URL HTTPS YouTube, Facebook Reels ou Instagram Reels invalide",
             )
                 .into_response();
         };
@@ -364,7 +376,7 @@ mod linux {
         if !youtube && matches!(req.mode, Mode::Youtube) {
             return (
                 StatusCode::BAD_REQUEST,
-                "Sous-titres seuls disponibles sur YouTube ; utiliser Whisper ou Auto pour Facebook Reels",
+                "Sous-titres seuls disponibles sur YouTube ; utiliser Whisper ou Auto pour Facebook et Instagram",
             )
                 .into_response();
         }
@@ -822,6 +834,40 @@ mod linux {
                 "https://www.%66acebook.com/reel/123",
                 "https:///www.facebook.com/reel/123",
                 "not a URL",
+            ] {
+                assert_eq!(canonical_url(raw), None, "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn instagram_reels_urls_are_exact_and_bounded() {
+            for id in ["DgKb8ORul0B", "DaxwLfnMZEU"] {
+                let raw = format!("https://www.instagram.com/reels/{id}/");
+                assert_eq!(canonical_url(&raw), Some(raw));
+            }
+        }
+
+        #[test]
+        fn instagram_rejects_unsupported_and_ambiguous_urls() {
+            for raw in [
+                "http://www.instagram.com/reels/DgKb8ORul0B/",
+                "https://instagram.com/reels/DgKb8ORul0B/",
+                "https://www.instagram.com.evil.test/reels/DgKb8ORul0B/",
+                "https://user@www.instagram.com/reels/DgKb8ORul0B/",
+                "https://www.instagram.com:443/reels/DgKb8ORul0B/",
+                "https://www.instagram.com/reel/DgKb8ORul0B/",
+                "https://www.instagram.com/p/DgKb8ORul0B/",
+                "https://www.instagram.com/reels/DgKb8ORul0B",
+                "https://www.instagram.com/reels/DgKb8ORul0B/?",
+                "https://www.instagram.com/reels/DgKb8ORul0B/?igsh=x",
+                "https://www.instagram.com/reels/DgKb8ORul0B/#",
+                "https://www.instagram.com/reels/DgKb8ORul0B/extra",
+                "https://www.instagram.com/reels/",
+                "https://www.instagram.com/reels/DgKb8ORul0/",
+                "https://www.instagram.com/reels/DgKb8ORul0BB/",
+                "https://www.instagram.com/reels/%44gKb8ORul0B/",
+                "https://www.instagram.com/other/../reels/DgKb8ORul0B/",
+                " https://www.instagram.com/reels/DgKb8ORul0B/",
             ] {
                 assert_eq!(canonical_url(raw), None, "{raw:?}");
             }

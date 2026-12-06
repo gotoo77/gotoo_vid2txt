@@ -131,6 +131,23 @@ assert not {'--dump-single-json', '--write-subs', '--write-auto-subs'}.intersect
 PY
 done
 
+# Existing CLI contract: Instagram Auto/Whisper must never probe YouTube captions.
+for mode in whisper auto; do
+  GOTOO_VID2TXT_WEB_EVENTS=1 MOCK_FORBID_CAPTIONS=1 run \
+    'https://www.instagram.com/reels/DaxwLfnMZEU/' "${common[@]}" \
+    --transcript-source "$mode" --language fr --output "$root/instagram-$mode.txt"
+  assert_equals "$root/instagram-$mode.txt" 'Bonjour de la simulation.' "Instagram $mode via existing CLI"
+  python3 - "$root/stderr.log" "$root/yt-args.log" <<'PY'
+import sys
+stages = [line.strip() for line in open(sys.argv[1]) if line.startswith('GOTOO_WEB_STAGE ')]
+assert stages == ['GOTOO_WEB_STAGE acquisition', 'GOTOO_WEB_STAGE normalization',
+                  'GOTOO_WEB_STAGE whisper', 'GOTOO_WEB_STAGE export']
+args = open(sys.argv[2]).read().splitlines()
+assert args.count('https://www.instagram.com/reels/DaxwLfnMZEU/') == 1
+assert not {'--dump-single-json', '--write-subs', '--write-auto-subs'}.intersection(args)
+PY
+done
+
 if run "$root/video.mp4" "${common[@]}" --output "$root/local.txt"; then
   echo 'FAIL: implicit overwrite' >&2; exit 1
 fi

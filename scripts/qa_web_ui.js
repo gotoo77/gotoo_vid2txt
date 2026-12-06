@@ -62,6 +62,33 @@ assert.equal(mode.querySelector('[value="auto"]').textContent,
 mode.value = 'youtube';
 input('https://www.youtube.com/watch?v=7Yx_7byZiFU');
 assert.equal(mode.value, 'youtube');
+// Instagram mode availability and platform transitions.
+mode.value = 'youtube';
+input('https://www.instagram.com/reels/DgKb8ORul0B/');
+assert.equal(mode.value, 'whisper');
+assert.equal(mode.querySelector('[value="youtube"]').disabled, true);
+assert.equal(mode.querySelector('[value="youtube"]').hidden, true);
+assert.match($('mode-help').textContent, /Instagram/);
+assert.equal(mode.querySelector('[value="auto"]').textContent,
+  'Automatique (audio / Whisper)');
+
+mode.value = 'auto';
+input('https://www.instagram.com/reels/DaxwLfnMZEU/');
+assert.equal(mode.value, 'auto');
+vm.runInContext('controls(true); controls(false)', context);
+assert.equal(mode.disabled, false);
+assert.equal(mode.querySelector('[value="youtube"]').hidden, true);
+
+input('https://www.facebook.com/reel/1');
+assert.equal(mode.value, 'auto');
+assert.match($('mode-help').textContent, /Facebook/);
+
+input('https://youtu.be/7Yx_7byZiFU');
+assert.equal(mode.querySelector('[value="youtube"]').disabled, false);
+assert.equal(mode.querySelector('[value="youtube"]').hidden, false);
+assert.equal(mode.querySelector('[value="auto"]').textContent,
+  'Automatique (sous-titres sur YouTube)');
+
 // Render the execution stages from server capability, not the current form URL.
 context.snapshot = {
   state: 'running', mode: 'auto', captions_possible: false, stage: 'preparation',

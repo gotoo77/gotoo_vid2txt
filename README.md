@@ -4,7 +4,7 @@
 
 Outil Rust local-first de conversion de médias en texte, conçu autour d'un pipeline de backends remplaçables. Aucune API de transcription distante n'est requise par les implémentations actuelles.
 
-Interface Web locale WEB-P0.1 (candidat Linux/WSL) : voir [installation, contrat et validation](docs/web.md).
+Interface Web locale (candidat Linux/WSL, YouTube, Facebook et Instagram Reels) : voir [installation, contrat et validation](docs/web.md).
 
 ## Pile actuelle et choix
 

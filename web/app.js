@@ -20,10 +20,15 @@ function controls(running) {
 }
 function updateMode() {
   const facebook = /^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test($('url').value);
-  $('mode').querySelector('[value="youtube"]').disabled = facebook;
+  const captions = $('mode').querySelector('[value="youtube"]');
+  captions.disabled = facebook;
+  captions.hidden = facebook;
+  $('mode').querySelector('[value="auto"]').textContent = facebook
+    ? 'Automatique (audio / Whisper)'
+    : 'Automatique (sous-titres sur YouTube)';
   if (facebook && $('mode').value === 'youtube') $('mode').value = 'whisper';
   $('mode-help').textContent = facebook
-    ? 'Facebook Reels : Whisper ou Auto utilisent l’audio. Les sous-titres YouTube sont indisponibles.'
+    ? 'Facebook Reels : les deux modes utilisent l’audio avec Whisper.'
     : 'YouTube : les trois sources sont disponibles. Facebook Reels : Whisper ou Auto (audio), sans sous-titres YouTube.';
 }
 $('url').addEventListener('input', updateMode);

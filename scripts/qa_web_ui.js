@@ -45,6 +45,9 @@ input('https://www.facebook.com/reel/2293031198220525');
 assert.equal(mode.value, 'whisper');
 assert.equal(mode.querySelector('[value="youtube"]').disabled, true);
 assert.match($('mode-help').textContent, /Facebook/);
+assert.equal(mode.querySelector('[value="youtube"]').hidden, true);
+assert.equal(mode.querySelector('[value="auto"]').textContent,
+  'Automatique (audio / Whisper)');
 mode.value = 'auto';
 input('https://www.facebook.com/reel/1');
 assert.equal(mode.value, 'auto');
@@ -53,6 +56,9 @@ assert.equal(mode.disabled, false);
 assert.equal(mode.querySelector('[value="youtube"]').disabled, true);
 input('https://youtu.be/7Yx_7byZiFU');
 assert(mode.options.every(option => !option.disabled));
+assert.equal(mode.querySelector('[value="youtube"]').hidden, false);
+assert.equal(mode.querySelector('[value="auto"]').textContent,
+  'Automatique (sous-titres sur YouTube)');
 mode.value = 'youtube';
 input('https://www.youtube.com/watch?v=7Yx_7byZiFU');
 assert.equal(mode.value, 'youtube');

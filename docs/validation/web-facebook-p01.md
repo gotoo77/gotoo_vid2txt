@@ -80,3 +80,24 @@ command and checklist in [web.md](../web.md). A fast HIT alone is not proof of
 zero CLI launches; the automated counter provides that evidence.
 
 **MULTI-P0.1 remains open pending real Web qualification.**
+
+## Operator validation - 2026-12-06
+
+- Real Facebook CLI transcription with CUDA: PASS.
+- Real Facebook Web transcription with CUDA: PASS.
+- Web processing: 48.6 s, 4522 characters.
+- Persistent cache MISS and HIT: PASS.
+- Cache HIT: 2.2 s, no new inference.
+- Cache persistence after server restart: PASS.
+- Forced retranscription: PASS.
+- Contextual transcription mode selector: PASS.
+- JavaScript regression tests: PASS.
+- Release build: PASS.
+
+## Future experiments (out of scope)
+
+- MULTI-CAPTIONS-E01: Facebook automatic SRT captions.
+- Subtitle discovery and English SRT download demonstrated.
+- Original-language captions and translation provenance
+  remain to be qualified.
+- No Facebook caption integration implemented in this phase.

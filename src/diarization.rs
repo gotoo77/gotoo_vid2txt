@@ -247,14 +247,51 @@ pub fn run_with_fine(
     if !audio.is_file() || !srt.is_file() {
         return Err("audio and SRT must be existing local files".into());
     }
-    let cues = parse_srt(&fs::read_to_string(srt)?)?;
-    let fine_groups = fine_json
-        .map(|path| fine::parse(&fs::read_to_string(path)?, &cues))
-        .transpose()?;
+    let inputs = FusionInput::load(srt, fine_json)?;
     let mut protected = vec![audio, srt, executable];
     protected.extend(fine_json);
     protected.extend(existing_rttm);
     let targets = OutputTargets::prepare(output, None, false, &protected)?;
+    let bytes = render_loaded(inputs, audio, existing_rttm, executable, device)?;
+    write_transcript(&bytes, &targets)
+}
+
+struct FusionInput {
+    cues: Vec<Cue>,
+    fine_groups: Option<Vec<Vec<Cue>>>,
+}
+
+impl FusionInput {
+    fn load(srt: &Path, fine_json: Option<&Path>) -> Result<Self> {
+        let cues = parse_srt(&fs::read_to_string(srt)?)?;
+        let fine_groups = fine_json
+            .map(|path| fine::parse(&fs::read_to_string(path)?, &cues))
+            .transpose()?;
+        Ok(Self { cues, fine_groups })
+    }
+}
+
+/// Integrated path: render in memory, without publishing an intermediate dialogue.
+/// The pipeline owns the single final output and the normalized audio workspace.
+pub(crate) fn render_from_files(
+    audio: &Path,
+    srt: &Path,
+    fine_json: Option<&Path>,
+    executable: &Path,
+    device: &str,
+) -> Result<Vec<u8>> {
+    let inputs = FusionInput::load(srt, fine_json)?;
+    render_loaded(inputs, audio, None, executable, Some(device))
+}
+
+fn render_loaded(
+    inputs: FusionInput,
+    audio: &Path,
+    existing_rttm: Option<&Path>,
+    executable: &Path,
+    device: Option<&str>,
+) -> Result<Vec<u8>> {
+    let FusionInput { cues, fine_groups } = inputs;
     let tracks = if let Some(rttm) = existing_rttm {
         if device.is_some() {
             return Err("device cannot be supplied with an existing RTTM".into());
@@ -293,7 +330,7 @@ pub fn run_with_fine(
         Some(groups) => fine::adapt(cues, groups, &tracks),
         None => cues,
     };
-    write_transcript(&render(&cues, &tracks)?, &targets)
+    render(&cues, &tracks)
 }
 
 #[cfg(test)]

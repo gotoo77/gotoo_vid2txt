@@ -45,6 +45,34 @@ cargo build --release
   --model ./models/ggml-base.bin --exporter json --output short.json
 ```
 
+## Dialogue avec locuteurs (optionnel)
+
+L'option `transcribe --diarize simple|adaptive` produit un dialogue Markdown
+par fusion temporelle de Whisper et Nemotron (NeMo Speech). Elle exécute les
+moteurs séquentiellement, après une seule acquisition et normalisation.
+
+```bash
+./target/release/gotoo-vid2txt transcribe podcast.mp3 \
+  --diarize adaptive --diarization-device cuda:0 \
+  --model ./models/ggml-small.bin --language fr --output dialogue.md
+```
+
+- Installer `nemo-speech` et le modèle `nemotron-3-diarization` au préalable ;
+  choisir explicitement un device, et éventuellement `--nemo-bin`.
+- `simple` utilise les segments SRT ; `adaptive` utilise aussi les timestamps
+  de tokens du JSON étendu. Le mode adaptatif accepte uniquement le modèle
+  Whisper small multilingue et le format qualifié, sans DTW.
+- La diarisation force le chemin audio Whisper, y compris pour YouTube en mode
+  `auto`. Le mode `--transcript-source youtube` est incompatible.
+- Le résultat est uniquement Markdown (extension `.md` par défaut), même si
+  l'exporteur configuré est `txt`. L'exporteur JSON, `--audio-out` et `--force`
+  sont refusés dans cet incrément. La sortie ne peut pas écraser un fichier.
+- Les attributions sont automatiques, non identifiées nominativement et
+  potentiellement incertaines. Aucun fallback silencieux si les artefacts
+  temporels sont incompatibles ou si un moteur échoue.
+- Le workflow sans `--diarize`, le Web et le MCP restent inchangés.
+  Les deux moteurs utilisent le même WAV dans un espace temporaire privé.
+
 ## Sous-titres YouTube prioritaires
 
 Les URL YouTube utilisent désormais les sous-titres existants avant Whisper. Priorité :

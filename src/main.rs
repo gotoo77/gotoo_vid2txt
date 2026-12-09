@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use gotoo_vid2txt::{
     config::{AudioBackend, Config, ExportBackend, Overrides, SourceBackend, TranscriptionBackend},
+    diarization,
     domain::{Job, Source},
     export::{Exporter, Json, PlainText},
     output::{write_transcript, OutputTargets},
@@ -32,6 +33,25 @@ enum Commands {
     Transcribe(TranscribeArgs),
     /// Inspect pipeline selection and requirements, without processing media.
     Doctor(DoctorArgs),
+    /// Attribute speakers to an existing SRT using its matching local audio.
+    Diarize(DiarizeArgs),
+}
+
+#[derive(Args)]
+struct DiarizeArgs {
+    /// Local audio file matching the SRT time base.
+    audio: PathBuf,
+    #[arg(long)]
+    transcript: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    /// Reuse existing speaker intervals instead of running inference.
+    #[arg(long, conflicts_with = "device")]
+    rttm: Option<PathBuf>,
+    #[arg(long, required_unless_present = "rttm")]
+    device: Option<String>,
+    #[arg(long, default_value = "nemo-speech")]
+    nemo_bin: PathBuf,
 }
 
 #[derive(Args, Default)]
@@ -291,6 +311,14 @@ fn main() {
     let result = match cli.command {
         Commands::Transcribe(args) => transcribe(args),
         Commands::Doctor(args) => doctor(args),
+        Commands::Diarize(args) => diarization::run(
+            &args.audio,
+            &args.transcript,
+            &args.output,
+            args.rttm.as_deref(),
+            &args.nemo_bin,
+            args.device.as_deref(),
+        ),
     };
     if let Err(err) = result {
         eprintln!("error: {err}");

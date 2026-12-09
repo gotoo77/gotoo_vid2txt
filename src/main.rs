@@ -52,6 +52,9 @@ struct DiarizeArgs {
     device: Option<String>,
     #[arg(long, default_value = "nemo-speech")]
     nemo_bin: PathBuf,
+    /// Opt in to adaptive fusion with matching whisper.cpp extended JSON (-ojf).
+    #[arg(long)]
+    fine_json: Option<PathBuf>,
 }
 
 #[derive(Args, Default)]
@@ -311,13 +314,14 @@ fn main() {
     let result = match cli.command {
         Commands::Transcribe(args) => transcribe(args),
         Commands::Doctor(args) => doctor(args),
-        Commands::Diarize(args) => diarization::run(
+        Commands::Diarize(args) => diarization::run_with_fine(
             &args.audio,
             &args.transcript,
             &args.output,
             args.rttm.as_deref(),
             &args.nemo_bin,
             args.device.as_deref(),
+            args.fine_json.as_deref(),
         ),
     };
     if let Err(err) = result {

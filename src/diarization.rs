@@ -1,4 +1,5 @@
 //! Optional local speaker diarization from an existing, time-aligned SRT.
+mod fine;
 use crate::{
     output::{write_transcript, OutputTargets},
     pipeline::private_workspace,
@@ -151,6 +152,9 @@ fn parse_rttm(text: &str) -> Result<Tracks> {
 }
 
 fn classify<'a>(cue: &Cue, tracks: &'a Tracks) -> &'a str {
+    if cue.start == cue.end {
+        return "AMBIGUOUS";
+    }
     let mut best = 0.0_f64;
     let mut second = 0.0_f64;
     let mut speaker = "UNKNOWN";
@@ -225,11 +229,30 @@ pub fn run(
     executable: &Path,
     device: Option<&str>,
 ) -> Result<()> {
+    run_with_fine(audio, srt, output, existing_rttm, executable, device, None)
+}
+
+/// Optional adaptive fusion using validated extended Whisper JSON.
+/// The default path is identical to the simple SRT/RTTM fusion.
+/// A supplied JSON must match every SRT segment before inference can start.
+pub fn run_with_fine(
+    audio: &Path,
+    srt: &Path,
+    output: &Path,
+    existing_rttm: Option<&Path>,
+    executable: &Path,
+    device: Option<&str>,
+    fine_json: Option<&Path>,
+) -> Result<()> {
     if !audio.is_file() || !srt.is_file() {
         return Err("audio and SRT must be existing local files".into());
     }
     let cues = parse_srt(&fs::read_to_string(srt)?)?;
+    let fine_groups = fine_json
+        .map(|path| fine::parse(&fs::read_to_string(path)?, &cues))
+        .transpose()?;
     let mut protected = vec![audio, srt, executable];
+    protected.extend(fine_json);
     protected.extend(existing_rttm);
     let targets = OutputTargets::prepare(output, None, false, &protected)?;
     let tracks = if let Some(rttm) = existing_rttm {
@@ -265,6 +288,10 @@ pub fn run(
             return Err(format!("NeMo Speech diarization failed ({status})").into());
         }
         parse_rttm(&fs::read_to_string(rttm)?)?
+    };
+    let cues = match fine_groups {
+        Some(groups) => fine::adapt(cues, groups, &tracks),
+        None => cues,
     };
     write_transcript(&render(&cues, &tracks)?, &targets)
 }

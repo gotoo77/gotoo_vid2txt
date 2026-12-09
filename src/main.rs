@@ -5,7 +5,7 @@ use gotoo_vid2txt::{
     domain::{Job, Source},
     export::{Exporter, Json, PlainText},
     output::{write_transcript, OutputTargets},
-    pipeline::{emit_web_stage, StageTimings},
+    pipeline::{emit_web_stage, DiarizationOptions, StageTimings},
     registry::{build, validate_source},
     youtube_captions::{is_youtube_url, try_transcript},
     Result,
@@ -118,6 +118,12 @@ enum TranscriptSource {
     Whisper,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DiarizationMode {
+    Simple,
+    Adaptive,
+}
+
 #[derive(Args)]
 struct TranscribeArgs {
     /// Local media file or HTTP(S) URL.
@@ -135,6 +141,15 @@ struct TranscribeArgs {
     audio_out: Option<PathBuf>,
     #[arg(long)]
     force: bool,
+    /// Produce a single speaker-attributed Markdown dialogue using Whisper and Nemotron.
+    #[arg(long, value_enum, requires = "diarization_device")]
+    diarize: Option<DiarizationMode>,
+    /// Explicit NeMo Speech device, e.g. cuda:0.
+    #[arg(long, requires = "diarize")]
+    diarization_device: Option<String>,
+    /// NeMo Speech executable (default: nemo-speech).
+    #[arg(long, requires = "diarize")]
+    nemo_bin: Option<PathBuf>,
     /// Print the effective pipeline; never download or create outputs.
     #[arg(long)]
     dry_run: bool,
@@ -156,13 +171,28 @@ fn print_plan(
     source: &Source,
     output: &Path,
     audio_output: Option<&Path>,
+    diarization: Option<&DiarizationOptions<'_>>,
 ) -> Result<()> {
     let p = &config.profile.default;
     let acquisition = validate_source(p.source, source)?;
     println!("Acquisition : {acquisition}");
     println!("Audio       : {:?}", p.audio);
     println!("Transcriber : {:?}", p.transcriber);
-    println!("Exporter    : {:?}", p.exporter);
+    if let Some(options) = diarization {
+        println!(
+            "Diarization : Nemotron ({}, {})",
+            if options.adaptive {
+                "adaptive"
+            } else {
+                "simple"
+            },
+            options.device
+        );
+        println!("Exporter    : dialogue-markdown");
+        println!("Transcript source: Whisper (timestamps, captions bypassed)");
+    } else {
+        println!("Exporter    : {:?}", p.exporter);
+    }
     println!("Transcript  : {}", output.display());
     if let Some(audio) = audio_output {
         println!("Audio output: {}", audio.display());
@@ -230,11 +260,46 @@ fn transcribe(args: TranscribeArgs) -> Result<()> {
     let source = Source::parse(&args.input);
     let p = &config.profile.default;
     validate_source(p.source, &source)?;
+    let diarization = if let Some(mode) = args.diarize {
+        if args.transcript_source == TranscriptSource::Youtube
+            || args.audio_out.is_some()
+            || args.force
+            || p.exporter != ExportBackend::Txt
+        {
+            return Err("--diarize requires Whisper, a single Markdown output and no --force (incompatible with YouTube captions, --audio-out or JSON exporter)".into());
+        }
+        let options = DiarizationOptions {
+            adaptive: mode == DiarizationMode::Adaptive,
+            executable: args
+                .nemo_bin
+                .as_deref()
+                .unwrap_or_else(|| Path::new("nemo-speech")),
+            device: args
+                .diarization_device
+                .as_deref()
+                .ok_or("missing diarization device")?,
+        };
+        options.validate()?;
+        Some(options)
+    } else {
+        None
+    };
+    let extension = if diarization.is_some() {
+        "md"
+    } else {
+        p.exporter.extension()
+    };
     let output = args
         .output
-        .unwrap_or_else(|| output_name(&source, p.exporter.extension()));
+        .unwrap_or_else(|| output_name(&source, extension));
     if args.dry_run {
-        return print_plan(&config, &source, &output, args.audio_out.as_deref());
+        return print_plan(
+            &config,
+            &source,
+            &output,
+            args.audio_out.as_deref(),
+            diarization.as_ref(),
+        );
     }
     if args.language.trim().is_empty() || args.language.starts_with('-') {
         return Err("invalid language".into());
@@ -248,7 +313,8 @@ fn transcribe(args: TranscribeArgs) -> Result<()> {
             "--transcript-source youtube requires a YouTube URL without --audio-out".into(),
         );
     }
-    let captions_first = args.transcript_source != TranscriptSource::Whisper
+    let captions_first = diarization.is_none()
+        && args.transcript_source != TranscriptSource::Whisper
         && args.audio_out.is_none()
         && matches!(&source, Source::Url(_))
         && is_youtube_url(&args.input);
@@ -294,6 +360,18 @@ fn transcribe(args: TranscribeArgs) -> Result<()> {
         force: args.force,
     };
     let pipeline = build(&config)?;
+    if let Some(options) = diarization {
+        let report = pipeline.run_diarized(&job, &options)?;
+        let StageTimings {
+            acquisition,
+            decoding,
+            transcription,
+            publication,
+            total,
+        } = report.timings;
+        eprintln!("Completed dialogue: acquisition={acquisition:?}, audio={decoding:?}, whisper={transcription:?}, diarization={:?}, export={publication:?}, total={total:?}", report.diarization);
+        return Ok(());
+    }
     let report = pipeline.run(&job)?;
     let StageTimings {
         acquisition,

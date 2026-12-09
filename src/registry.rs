@@ -7,7 +7,7 @@ use crate::{
     domain::{Source, Transcript},
     export::{Exporter, Json, PlainText},
     pipeline::Pipeline,
-    transcription::{Transcriber, WhisperCppCli},
+    transcription::{TimedTranscript, Transcriber, WhisperCppCli},
     Result,
 };
 use std::path::{Path, PathBuf};
@@ -71,6 +71,17 @@ impl Transcriber for SelectedTranscriber {
     fn transcribe(&self, audio: &Path, language: &str, scratch: &Path) -> Result<Transcript> {
         match self {
             Self::WhisperCpp(v) => v.transcribe(audio, language, scratch),
+        }
+    }
+    fn transcribe_timed(
+        &self,
+        audio: &Path,
+        language: &str,
+        scratch: &Path,
+        adaptive: bool,
+    ) -> Result<TimedTranscript> {
+        match self {
+            Self::WhisperCpp(v) => v.transcribe_timed(audio, language, scratch, adaptive),
         }
     }
 }

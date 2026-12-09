@@ -1,10 +1,10 @@
-use super::Transcriber;
+use super::{TimedTranscript, Transcriber};
 use crate::{domain::Transcript, Result};
 use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub struct WhisperCppCli {
@@ -59,6 +59,40 @@ impl Transcriber for WhisperCppCli {
 
     fn protected_paths(&self) -> Vec<&Path> {
         vec![self.model.as_path()]
+    }
+
+    fn transcribe_timed(
+        &self,
+        audio: &Path,
+        language: &str,
+        scratch: &Path,
+        adaptive: bool,
+    ) -> Result<TimedTranscript> {
+        let prefix = scratch.join("transcript");
+        let mut cmd = Command::new(&self.executable);
+        cmd.arg("--model")
+            .arg(&self.model)
+            .arg("--file")
+            .arg(audio)
+            .arg("--language")
+            .arg(language)
+            .arg("-osrt")
+            .arg("--output-file")
+            .arg(&prefix);
+        if adaptive {
+            cmd.arg("-ojf");
+        }
+        // Do not leak private transcript text through child output.
+        let status = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if !status.success() {
+            return Err(format!("whisper.cpp timed transcription failed ({status})").into());
+        }
+        let srt = prefix.with_extension("srt");
+        let fine_json = adaptive.then(|| prefix.with_extension("json"));
+        if !srt.is_file() || fine_json.as_ref().is_some_and(|path| !path.is_file()) {
+            return Err("whisper.cpp did not produce the requested timed artifacts".into());
+        }
+        Ok(TimedTranscript { srt, fine_json })
     }
 
     fn transcribe(&self, audio: &Path, language: &str, scratch: &Path) -> Result<Transcript> {

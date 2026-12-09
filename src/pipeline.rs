@@ -26,7 +26,7 @@ pub fn emit_web_stage(stage: &str) {
 }
 
 // Do not rely on the caller's umask: tempfile defaults to 0o777 for directories.
-fn private_workspace() -> Result<tempfile::TempDir> {
+pub(crate) fn private_workspace() -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("gotoo-vid2txt-");
     #[cfg(unix)]

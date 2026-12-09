@@ -7,6 +7,7 @@
 pub mod acquisition;
 pub mod audio;
 pub mod config;
+pub mod diarization;
 pub mod domain;
 pub mod export;
 pub mod output;

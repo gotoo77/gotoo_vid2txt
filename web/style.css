@@ -45,3 +45,7 @@ footer { font-size: .8rem; line-height: 1.6; }
 .refresh-option { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-weight: normal; }
 .refresh-option input { width: auto; accent-color: #4285f4; }
 #cache-status { font-size: .85rem; overflow-wrap: anywhere; }
+
+.url-row { display: flex; align-items: stretch; gap: 8px; }
+.url-row input { flex: 1; min-width: 0; }
+#open-source { flex: 0 0 auto; white-space: nowrap; }

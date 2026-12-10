@@ -15,13 +15,23 @@
   <section class="panel">
     <form id="form">
       <label for="url">URL YouTube, Facebook ou Instagram Reels</label>
-      <input id="url" type="url" required maxlength="2048" placeholder="https://www.youtube.com/watch?v=… ou https://www.facebook.com/reel/123 ou https://www.instagram.com/reels/DgKb8ORul0B/" aria-describedby="url-help">
+      <div class="url-row">
+        <input id="url" type="url" required maxlength="2048" placeholder="https://www.youtube.com/watch?v=… ou https://www.facebook.com/reel/123 ou https://www.instagram.com/reels/DgKb8ORul0B/" aria-describedby="url-help">
+        <button id="open-source" type="button" disabled title="Ouvrir le média dans un nouvel onglet">Ouvrir ↗</button>
+      </div>
       <p id="url-help" class="muted">YouTube : watch, shorts ou youtu.be. Facebook Reels : https://www.facebook.com/reel/ suivi de 1 à 32 chiffres, sans slash final, paramètres ni fragment. Instagram Reels : https://www.instagram.com/reels/ suivi de 11 caractères alphanumériques, tirets ou underscores, puis un slash final, sans paramètres ni fragment.</p>
       <div class="columns">
         <div><label for="mode">Source</label><select id="mode" aria-describedby="mode-help"><option value="whisper">Audio / Whisper</option><option value="auto">Automatique (sous-titres sur YouTube)</option><option value="youtube">Sous-titres YouTube uniquement</option></select></div>
         <div><label for="language">Langue</label><select id="language"><option value="auto">Automatique</option><option value="fr">Français</option><option value="en">Anglais</option><option value="es">Espagnol</option><option value="de">Allemand</option><option value="it">Italien</option><option value="pt">Portugais</option></select></div>
       </div>
       <p id="mode-help" class="muted">YouTube : les trois sources sont disponibles. Facebook et Instagram Reels : Whisper ou Auto (audio), sans sous-titres YouTube.</p>
+      <label for="diarization">Attribution des locuteurs</label>
+      <select id="diarization" aria-describedby="diarization-help" disabled>
+        <option value="none">Désactivée</option>
+        <option value="simple">Fusion simple</option>
+        <option value="adaptive">Fusion fine adaptative (Whisper small multilingue)</option>
+      </select>
+      <p id="diarization-help" class="muted">Vérification de la configuration du serveur…</p>
       <label class="refresh-option"><input id="refresh" type="checkbox"> Retranscrire même si un résultat compatible existe</label>
       <button id="start" type="submit">Transcrire la vidéo</button>
     </form>
@@ -44,7 +54,7 @@
     </div>
   </section>
   <section class="panel">
-    <div class="result-header"><h2>Transcription</h2><span id="metrics" class="muted"></span></div>
+    <div class="result-header"><h2 id="result-title">Transcription</h2><span id="metrics" class="muted"></span></div>
     <textarea id="result" readonly rows="15" placeholder="Le texte apparaîtra ici après le traitement."></textarea>
     <div class="actions"><button id="copy" type="button" disabled>Copier le texte</button><button id="save" type="button" disabled>Exporter .txt</button></div>
     <p id="feedback" role="status" aria-live="polite"></p>

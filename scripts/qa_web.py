@@ -111,6 +111,13 @@ assert args[args.index('--exporter') + 1] == 'txt'
 language = args[args.index('--language') + 1]
 assert language in ('fr', 'en')
 mode = args[args.index('--transcript-source') + 1]
+diarization = args[args.index('--diarize') + 1] if '--diarize' in args else None
+if diarization:
+    assert diarization in ('simple', 'adaptive')
+    assert mode == 'whisper'
+    assert args[args.index('--diarization-device') + 1] == 'cuda:0'
+    assert args[args.index('--nemo-bin') + 1] == str(pathlib.Path(__file__))
+    assert pathlib.Path(args[args.index('--output') + 1]).name == 'dialogue.md'
 def emit(line):
     print(line, file=sys.stderr, flush=True)
 if (pathlib.Path(__file__).parent / 'fail').exists():
@@ -139,7 +146,22 @@ emit('whisper_print_progress_callback: progress =  37%')
 emit('whisper_print_progress_callback: progress =  10%')
 time.sleep(2)
 emit('whisper_print_progress_callback: progress = 100%')
+if diarization:
+    emit('GOTOO_WEB_STAGE diarization')
+    if (pathlib.Path(__file__).parent / 'diarization-fail').exists():
+        sys.exit(8)
+    if (pathlib.Path(__file__).parent / 'diarization-cancel').exists():
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        fixture = pathlib.Path(__file__).parent
+        (fixture / 'diar-child.pid').write_text(str(child.pid))
+        (fixture / 'diar-workspace.path').write_text(os.environ['TMPDIR'])
+        child.wait()
+        sys.exit(9)
+    time.sleep(0.5)
 emit('GOTOO_WEB_STAGE export')
+if diarization:
+    pathlib.Path(args[args.index('--output') + 1]).write_text('# Dialogue acoustique\\n\\n**speaker_1** Test\\n', encoding='utf-8')
+    sys.exit(0)
 pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script>non exécuté</script>\\n', encoding='utf-8')
 ''', encoding='utf-8')
         cli.chmod(0o700)
@@ -175,7 +197,11 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
             assert request('/api/transcribe', {**PAYLOAD, 'output': '/tmp/forbidden'})[0] == 422
             assert request('/api/transcribe', {**PAYLOAD, 'mode': 'invalid'})[0] == 422
             assert request('/api/transcribe', {**PAYLOAD, 'url': 'x' * 5000})[0] == 413
-            wait_state('idle')
+            idle = wait_state('idle')
+            assert idle['diarization_available'] is False
+            assert request('/api/transcribe', {**PAYLOAD, 'diarization': 'simple'})[0] == 400
+            assert wait_state('idle') == idle
+            assert not (Path(root) / 'invocations').exists()
             assert request('/api/transcribe', PAYLOAD)[0] == 202
             assert request('/api/transcribe', PAYLOAD)[0] == 409
             deadline = time.monotonic() + 5
@@ -404,6 +430,78 @@ pathlib.Path(args[args.index('--output') + 1]).write_text('Texte de test <script
                 assert 'Access-Control-Allow-Origin' not in headers
                 assert request('/api/transcribe', media, {'Origin': 'http://evil.test'})[0] == 403
             print('WEB-P0.2 + Facebook + Instagram HTTP/cache/argv (injected CLI): PASS')
+
+            # Enable diarization only through trusted server settings.
+            server.send_signal(signal.SIGINT)
+            server.wait(timeout=5)
+            server = start_server(launch + ['--diarization-device', 'cuda:0', '--nemo-bin', str(cli)])
+            assert wait_state('idle')['diarization_available'] is True
+            records = {p.name: p.read_bytes() for p in cache.glob('*.json')}
+            before = len(counter.read_text().splitlines())
+            for payload, expected in [
+                ({**PAYLOAD, 'diarization': 'invalid'}, 422),
+                ({**PAYLOAD, 'diarization': 'simple', 'diarization_device': 'cpu'}, 422),
+                ({**PAYLOAD, 'diarization': 'simple', 'nemo_bin': '/bin/false'}, 422),
+                ({**PAYLOAD, 'diarization': 'simple', 'mode': 'youtube'}, 400),
+            ]:
+                assert request('/api/transcribe', payload)[0] == expected
+            assert wait_state('idle')['job_id'] == 0
+            assert len(counter.read_text().splitlines()) == before
+            for mode in ('simple', 'adaptive', 'adaptive'):
+                # A compatible historical TXT cache entry exists; it must not be used.
+                assert request('/api/transcribe', {**PAYLOAD, 'diarization': mode, 'mode': 'auto'})[0] == 202
+                dialogue = wait_state('done')
+                assert dialogue['diarization'] == mode and dialogue['mode'] == 'whisper'
+                assert not dialogue['captions_possible']
+                assert dialogue['cache_state'] == 'unavailable' and dialogue['cache_saved'] is False
+                assert dialogue['text'] == '# Dialogue acoustique\n\n**speaker_1** Test\n'
+                assert [v['stage'] for v in dialogue['history']] == ['preparation', 'acquisition', 'normalization', 'whisper', 'diarization']
+                assert dialogue['stage'] == 'export'
+                assert {p.name: p.read_bytes() for p in cache.glob('*.json')} == records
+            assert len(counter.read_text().splitlines()) == before + 3
+            fail = Path(root) / 'diarization-fail'
+            fail.touch()
+            assert request('/api/transcribe', {**PAYLOAD, 'diarization': 'simple'})[0] == 202
+            failed = wait_state('failed')
+            assert failed['stage'] == 'diarization' and 'text' not in failed
+            fail.unlink()
+            marker = Path(root) / 'diarization-cancel'
+            marker.touch()
+            assert request('/api/transcribe', {**PAYLOAD, 'diarization': 'adaptive'})[0] == 202
+            deadline = time.monotonic() + 8
+            workspace_file = Path(root) / 'diar-workspace.path'
+            pid_file = Path(root) / 'diar-child.pid'
+            while time.monotonic() < deadline:
+                running = wait_state('running')
+                if running['stage'] == 'diarization' and workspace_file.is_file() and pid_file.is_file():
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError('No diarization cancellation fixture')
+            assert running['percent'] is None
+            workspace = Path(workspace_file.read_text())
+            pid = int(pid_file.read_text())
+            assert request('/api/cancel', {'job_id': running['job_id']})[0] == 202
+            assert 'text' not in wait_state('cancelled')
+            assert not workspace.exists()
+            marker.unlink()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+                except FileNotFoundError:
+                    break
+                if state == 'Z':
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError('Diarization cancellation left a live descendant')
+            assert {p.name: p.read_bytes() for p in cache.glob('*.json')} == records
+            assert len(counter.read_text().splitlines()) == before + 5
+            assert request('/api/transcribe', PAYLOAD)[0] == 202
+            assert wait_state('done')['cache_state'] == 'hit'
+            assert len(counter.read_text().splitlines()) == before + 5
+            print('DIAR-P054A HTTP/cache isolation/stages/cancellation: PASS')
         finally:
             if server.poll() is None:
                 server.send_signal(signal.SIGINT)

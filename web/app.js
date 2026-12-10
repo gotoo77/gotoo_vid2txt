@@ -6,6 +6,7 @@ const labels = {
   acquisition: 'Acquisition de la vidéo',
   normalization: 'Normalisation audio',
   whisper: 'Transcription Whisper',
+  diarization: 'Diarisation Nemotron et fusion',
   export: 'Export de la transcription',
   cache: 'Lecture du cache local'
 };
@@ -13,34 +14,88 @@ let busy = false;
 let pollTimer;
 let epoch = 0;
 let jobId = 0;
+let diarizationAvailable = false;
+let resultFormat = 'txt';
+function isDialogue(value) { return value === 'simple' || value === 'adaptive'; }
 function controls(running) {
   busy = running;
-  for (const id of ['url', 'mode', 'language', 'start', 'refresh']) $(id).disabled = running;
+  for (const id of ['url', 'mode', 'language', 'start', 'refresh', 'diarization']) $(id).disabled = running;
   updateMode();
+}
+// Navigation only. The server remains authoritative for acquisition validation.
+function sourceUrl(raw) {
+  if (/^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test(raw) ||
+      /^https:\/\/www\.instagram\.com\/reels\/[A-Za-z0-9_-]{11}\/$/.test(raw)) return raw;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+    let id;
+    if (u.hostname === 'youtu.be') {
+      id = u.pathname.slice(1);
+    } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(u.hostname)) {
+      if (u.pathname === '/watch') {
+        const ids = u.searchParams.getAll('v');
+        if (ids.length !== 1) return null;
+        id = ids[0];
+      } else if (u.pathname.startsWith('/shorts/')) {
+        id = u.pathname.slice('/shorts/'.length);
+      }
+    }
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+    return 'https://www.youtube.com/watch?v=' + id;
+  } catch {
+    return null;
+  }
+}
+function openSource() {
+  const url = sourceUrl($('url').value);
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
 }
 function updateMode() {
   const url = $('url').value;
+  $('open-source').disabled = sourceUrl(url) === null;
   const facebook = /^https:\/\/www\.facebook\.com\/reel\/[0-9]{1,32}$/.test(url);
   const instagram = /^https:\/\/www\.instagram\.com\/reels\/[A-Za-z0-9_-]{11}\/$/.test(url);
   const platform = facebook ? 'Facebook Reels' : instagram ? 'Instagram Reels' : null;
   const audioOnly = platform !== null;
+  if (!diarizationAvailable) $('diarization').value = 'none';
+  const diarizing = isDialogue($('diarization').value);
+  $('diarization').disabled = busy || !diarizationAvailable;
+  $('mode').disabled = busy || diarizing;
+  $('refresh').disabled = busy || diarizing;
+  if (diarizing) {
+    $('mode').value = 'whisper';
+    $('refresh').checked = false;
+  }
+  $('diarization-help').textContent = !diarizationAvailable
+    ? 'Diarisation non configurée sur le serveur.'
+    : diarizing
+      ? 'Whisper et Nemotron seront exécutés. Dialogue Markdown, cache désactivé pour ce mode.'
+      : 'Facultatif : attribuer les interventions à des locuteurs anonymes.';
   const captions = $('mode').querySelector('[value="youtube"]');
-  captions.disabled = audioOnly;
-  captions.hidden = audioOnly;
+  captions.disabled = audioOnly || diarizing;
+  captions.hidden = audioOnly || diarizing;
   $('mode').querySelector('[value="auto"]').textContent = audioOnly
     ? 'Automatique (audio / Whisper)'
     : 'Automatique (sous-titres sur YouTube)';
   if (audioOnly && $('mode').value === 'youtube') $('mode').value = 'whisper';
-  $('mode-help').textContent = audioOnly
+  $('mode-help').textContent = diarizing
+    ? 'La diarisation utilise obligatoirement Whisper.'
+    : audioOnly
     ? platform + ' : les deux modes utilisent l’audio avec Whisper.'
     : 'YouTube : les trois sources sont disponibles. Facebook et Instagram Reels : Whisper ou Auto (audio), sans sous-titres YouTube.';
 }
 $('url').addEventListener('input', updateMode);
+$('open-source').addEventListener('click', openSource);
+$('diarization').addEventListener('change', updateMode);
 function showStatus(message, error = false) {
   $('status').textContent = message;
   $('status').classList.toggle('error', error);
 }
-function result(text = '', metrics = '') {
+function result(text = '', metrics = '', diarization = 'none') {
+  resultFormat = isDialogue(diarization) ? 'md' : 'txt';
+  $('result-title').textContent = resultFormat === 'md' ? 'Dialogue acoustique' : 'Transcription';
+  $('save').textContent = 'Exporter .' + resultFormat;
   $('result').value = text;
   $('metrics').textContent = metrics;
   $('copy').disabled = $('save').disabled = !text;
@@ -76,7 +131,9 @@ function renderMonitor(s) {
     miss: 'MISS · aucune transcription compatible', bypass: 'Retranscription demandée',
     invalid: 'Entrée illisible · recalcul', unavailable: 'Cache indisponible · calcul normal'
   };
-  let cacheMessage = cacheLabels[s.cache_state] || '';
+  let cacheMessage = isDialogue(s.diarization)
+    ? 'Cache désactivé pour la diarisation (provenance modèle non qualifiée)'
+    : cacheLabels[s.cache_state] || '';
   if (s.cache_saved === true) cacheMessage += ' · résultat enregistré';
   if (s.cache_saved === false) cacheMessage += ' · résultat non enregistré';
   if (s.cache_state === 'hit') {
@@ -94,7 +151,7 @@ function renderMonitor(s) {
   if (running) {
     const planned = s.mode === 'youtube' || (s.stage === 'captions' && s.captions_possible)
       ? ['captions', 'export']
-      : [...(s.captions_possible ? ['captions'] : []), 'acquisition', 'normalization', 'whisper', 'export'];
+      : [...(s.captions_possible ? ['captions'] : []), 'acquisition', 'normalization', 'whisper', ...(isDialogue(s.diarization) ? ['diarization'] : []), 'export'];
     const seen = new Set([...s.history.map(item => item.stage), s.stage]);
     if (s.stage !== 'export') {
       for (const stage of planned) if (!seen.has(stage)) addStage(stage, 'pending', 'En attente');
@@ -128,6 +185,7 @@ async function refresh(token = epoch) {
     if (!response.ok) throw new Error('Serveur inaccessible');
     const s = await response.json();
     if (token !== epoch) return;
+    diarizationAvailable = s.diarization_available === true;
     renderMonitor(s);
     controls(s.state === 'running');
     if (s.state === 'running') {
@@ -135,8 +193,8 @@ async function refresh(token = epoch) {
       showStatus(s.cancelling ? 'Annulation en cours…' : 'Traitement en cours.');
       pollTimer = setTimeout(() => refresh(token), 600);
     } else if (s.state === 'done') {
-      result(s.text, `${(s.elapsed_ms / 1000).toFixed(1)} s · ${s.text.length} caractères`);
-      showStatus(s.cache_state === 'hit' ? 'Transcription existante retrouvée. Aucun nouveau calcul.' : 'Transcription terminée.');
+      result(s.text, `${(s.elapsed_ms / 1000).toFixed(1)} s · ${s.text.length} caractères`, s.diarization);
+      showStatus(s.cache_state === 'hit' ? 'Transcription existante retrouvée. Aucun nouveau calcul.' : isDialogue(s.diarization) ? 'Dialogue terminé.' : 'Transcription terminée.');
     } else if (s.state === 'failed') {
       result();
       showStatus(s.message + ' Étape : ' + (labels[s.stage] || s.stage), true);
@@ -159,7 +217,7 @@ $('form').addEventListener('submit', async event => {
   event.preventDefault();
   if (busy) return;
   const token = invalidate();
-  const request = {url: $('url').value, mode: $('mode').value, language: $('language').value, refresh: $('refresh').checked};
+  const request = {url: $('url').value, mode: $('mode').value, language: $('language').value, refresh: $('refresh').checked, diarization: $('diarization').value || 'none'};
   controls(true);
   $('feedback').textContent = '';
   $('cancel').disabled = true;
@@ -201,10 +259,10 @@ $('copy').addEventListener('click', async () => {
   }
 });
 $('save').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([$('result').value], {type: 'text/plain;charset=utf-8'}));
+  const url = URL.createObjectURL(new Blob([$('result').value], {type: resultFormat === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8'}));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'transcription.txt';
+  link.download = resultFormat === 'md' ? 'dialogue.md' : 'transcription.txt';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });

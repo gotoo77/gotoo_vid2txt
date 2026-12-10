@@ -26,6 +26,38 @@ sélectionnée. Le serveur refuse cette combinaison avant création du job,
 lecture du cache ou lancement de la CLI, même en retranscription forcée.
 Les trois modes YouTube restent disponibles.
 
+## Diarisation Web (DIAR-P0.5.4-A, candidat)
+
+Activer explicitement la fonctionnalité au démarrage du serveur, en ajoutant
+`--diarization-device cuda:0` et, si nécessaire, `--nemo-bin /chemin/nemo-speech`.
+Utiliser un modèle Whisper small multilingue pour la fusion adaptative.
+Le modèle Nemotron 3 Diarization doit être disponible localement selon le
+contrat de NeMo Speech. Les chemins et le périphérique restent des paramètres
+opérateur ; ils ne sont pas acceptés dans les requêtes HTTP.
+
+Le champ JSON optionnel `diarization` accepte `none` (défaut), `simple` et
+`adaptive`. Les sous-titres seuls sont incompatibles avec la diarisation ;
+Auto devient Whisper dans ce cas. L'interface verrouille la source et affiche
+le résultat en texte brut, exportable en Markdown (`dialogue.md`). Aucun rendu
+HTML du contenu produit. Les locuteurs restent des identifiants anonymes.
+
+Le suivi accepte le marqueur réel `diarization` (diarisation et fusion).
+La transcription temporisée ne transmet actuellement pas les diagnostics
+Whisper ; la progression et le backend CUDA restent non confirmés en l'absence
+de signal fiable. Les étapes sont observées, pas simulées.
+
+**Cache :** les dialogues ne consultent ni n'alimentent le cache TXT v1,
+même lorsque `refresh` est false. Aucune modification de la formule v1,
+aucune purge. La provenance du modèle Nemotron et la persistance des artefacts
+intermédiaires sont des incréments ultérieurs. Les dialogues sont conservés
+en mémoire pour le résultat courant, exportables explicitement ; le serveur
+nettoie les artefacts temporaires selon son contrat existant.
+
+Les tests HTTP injectés vérifient admission, argv, isolement du cache,
+progression, échec et annulation pendant la diarisation. Le test DOM vérifie
+l'état du formulaire, les étapes et le format du résultat. Qualification
+réelle navigateur/WSL/CUDA à effectuer séparément avant clôture.
+
 ## Contrat et limites
 
 - URL HTTPS YouTube watch, shorts et youtu.be ; canonicalisation en watch

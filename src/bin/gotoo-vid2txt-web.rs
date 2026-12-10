@@ -55,6 +55,12 @@ mod linux {
         /// Private persistent cache directory (default: XDG_CACHE_HOME or ~/.cache).
         #[arg(long)]
         cache_dir: Option<PathBuf>,
+        /// Enable Web diarization on this explicitly configured NeMo device.
+        #[arg(long)]
+        diarization_device: Option<String>,
+        /// Trusted local NeMo executable (defaults to nemo-speech).
+        #[arg(long, requires = "diarization_device")]
+        nemo_bin: Option<PathBuf>,
     }
 
     #[derive(Clone, Copy, Deserialize)]
@@ -75,12 +81,37 @@ mod linux {
         }
     }
 
+    #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Diarization {
+        #[default]
+        None,
+        Simple,
+        Adaptive,
+    }
+
+    impl Diarization {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Simple => "simple",
+                Self::Adaptive => "adaptive",
+            }
+        }
+
+        fn enabled(self) -> bool {
+            self != Self::None
+        }
+    }
+
     #[derive(Clone, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Submission {
         url: String,
         language: String,
         mode: Mode,
+        #[serde(default)]
+        diarization: Diarization,
         #[serde(default)]
         refresh: bool,
     }
@@ -108,6 +139,8 @@ mod linux {
         status: JobStatus,
         job_id: u64,
         mode: &'static str,
+        diarization: &'static str,
+        diarization_available: bool,
         captions_possible: bool,
         stage: &'static str,
         elapsed_ms: u64,
@@ -127,6 +160,8 @@ mod linux {
         status: JobStatus,
         id: u64,
         mode: &'static str,
+        diarization: &'static str,
+        diarization_available: bool,
         captions_possible: bool,
         started: Instant,
         stage_started: Instant,
@@ -162,6 +197,7 @@ mod linux {
                 "acquisition" => "acquisition",
                 "normalization" => "normalization",
                 "whisper" => "whisper",
+                "diarization" => "diarization",
                 "export" => "export",
                 _ => return None,
             }));
@@ -186,6 +222,8 @@ mod linux {
                 status: JobStatus::Running,
                 id,
                 mode,
+                diarization: "none",
+                diarization_available: false,
                 captions_possible: mode != "whisper",
                 started: now,
                 stage_started: now,
@@ -209,6 +247,8 @@ mod linux {
                 status: self.status.clone(),
                 job_id: self.id,
                 mode: self.mode,
+                diarization: self.diarization,
+                diarization_available: self.diarization_available,
                 captions_possible: self.captions_possible,
                 stage: self.stage,
                 elapsed_ms: millis(now.duration_since(self.started)),
@@ -237,8 +277,12 @@ mod linux {
                             | ("captions", "acquisition" | "export")
                             | ("acquisition", "normalization")
                             | ("normalization", "whisper")
-                            | ("whisper", "export")
-                    ) =>
+                            | ("whisper", "export" | "diarization")
+                            | ("diarization", "export")
+                    ) && (next != "diarization" || self.diarization != "none")
+                        && (self.stage != "whisper"
+                            || next != "export"
+                            || self.diarization == "none") =>
                 {
                     self.history.push(StageRecord {
                         stage: self.stage,
@@ -372,6 +416,22 @@ mod linux {
             )
                 .into_response();
         };
+        if req.diarization.enabled() {
+            if app.settings.diarization_device.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Diarisation non configuree sur ce serveur",
+                )
+                    .into_response();
+            }
+            if matches!(req.mode, Mode::Youtube) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "La diarisation exige Whisper, pas les sous-titres seuls",
+                )
+                    .into_response();
+            }
+        }
         let youtube = url.starts_with("https://www.youtube.com/");
         if !youtube && matches!(req.mode, Mode::Youtube) {
             return (
@@ -389,8 +449,16 @@ mod linux {
                 return (StatusCode::CONFLICT, "Un traitement est deja en cours").into_response();
             }
             let id = job.id.checked_add(1).expect("job id exhausted");
-            *job = Job::new(id, req.mode.as_str());
-            job.captions_possible = youtube && !matches!(req.mode, Mode::Whisper);
+            let mode = if req.diarization.enabled() {
+                "whisper"
+            } else {
+                req.mode.as_str()
+            };
+            *job = Job::new(id, mode);
+            job.diarization = req.diarization.as_str();
+            job.diarization_available = app.settings.diarization_device.is_some();
+            job.captions_possible =
+                youtube && !req.diarization.enabled() && !matches!(req.mode, Mode::Whisper);
             (id, job.cancel.clone())
         };
         tokio::spawn(execute(app, req, url, id, cancel));
@@ -398,6 +466,11 @@ mod linux {
     }
 
     async fn cache_key(app: &Arc<App>, req: &Submission, url: &str) -> Option<String> {
+        // P0.5.4-A: do not read or write historical TXT entries for dialogues.
+        // Nemotron model provenance is not yet part of the cache identity.
+        if req.diarization.enabled() {
+            return None;
+        }
         app.cache.as_ref()?;
         let app = Arc::clone(app);
         let req = req.clone();
@@ -564,7 +637,11 @@ mod linux {
                 "--language",
                 &req.language,
                 "--transcript-source",
-                req.mode.as_str(),
+                if req.diarization.enabled() {
+                    "whisper"
+                } else {
+                    req.mode.as_str()
+                },
             ])
             .arg("--output")
             .arg(output);
@@ -577,6 +654,16 @@ mod linux {
         ] {
             if let Some(path) = path {
                 cmd.arg(flag).arg(path);
+            }
+        }
+        if req.diarization.enabled() {
+            cmd.args(["--diarize", req.diarization.as_str()]);
+            // Admission requires a server-side device. No browser-controlled argv.
+            if let Some(device) = &app.settings.diarization_device {
+                cmd.arg("--diarization-device").arg(device);
+            }
+            if let Some(path) = &app.settings.nemo_bin {
+                cmd.arg("--nemo-bin").arg(path);
             }
         }
         cmd.stdin(Stdio::null())
@@ -619,7 +706,11 @@ mod linux {
         let Ok(dir) = builder.tempdir() else {
             return failure("Impossible de creer un espace temporaire prive.");
         };
-        let output = dir.path().join("transcript.txt");
+        let output = dir.path().join(if req.diarization.enabled() {
+            "dialogue.md"
+        } else {
+            "transcript.txt"
+        });
         let mut cmd = tokio::process::Command::from(command(app, req, url, &output));
         cmd.kill_on_drop(true).env("TMPDIR", dir.path());
         let Ok(mut child) = cmd.spawn() else {
@@ -677,6 +768,15 @@ mod linux {
 
     pub async fn serve() -> gotoo_vid2txt::Result<()> {
         let settings = Settings::parse();
+        if settings
+            .diarization_device
+            .as_deref()
+            .is_some_and(|device| {
+                device.trim().is_empty() || device.starts_with('-') || device.trim() != device
+            })
+        {
+            return Err("invalid Web diarization device".into());
+        }
         let cli = match &settings.cli_bin {
             Some(path) => path.canonicalize()?,
             None => std::env::current_exe()?.with_file_name("gotoo-vid2txt"),
@@ -686,6 +786,7 @@ mod linux {
         }
         let mut idle = Job::new(0, "whisper");
         idle.status = JobStatus::Idle;
+        idle.diarization_available = settings.diarization_device.is_some();
         idle.finished = Some(idle.started);
         let cache = settings
             .cache_dir
@@ -777,6 +878,42 @@ mod linux {
             job.observe(Event::Stage("export"));
             assert_eq!(job.percent, None);
             assert_eq!(job.history.len(), 4);
+        }
+
+        #[test]
+        fn diarization_stage_is_only_available_for_diarized_jobs() {
+            assert_eq!(
+                parse_event(b"GOTOO_WEB_STAGE diarization"),
+                Some(Event::Stage("diarization"))
+            );
+            for mode in ["none", "simple", "adaptive"] {
+                let mut job = Job::new(1, "whisper");
+                job.diarization = mode;
+                job.observe(Event::Stage("acquisition"));
+                job.observe(Event::Stage("normalization"));
+                job.observe(Event::Stage("whisper"));
+                job.observe(Event::Progress(37));
+                if mode != "none" {
+                    job.observe(Event::Stage("export"));
+                    assert_eq!(job.stage, "whisper");
+                }
+                job.observe(Event::Stage("diarization"));
+                assert_eq!(
+                    job.stage,
+                    if mode == "none" {
+                        "whisper"
+                    } else {
+                        "diarization"
+                    }
+                );
+                if mode != "none" {
+                    assert_eq!(job.percent, None);
+                    job.observe(Event::Progress(99));
+                    assert_eq!(job.percent, None);
+                }
+                job.observe(Event::Stage("export"));
+                assert_eq!(job.stage, "export");
+            }
         }
 
         #[test]
@@ -925,6 +1062,19 @@ mod linux {
                 r#"{"url":"x","language":"fr","mode":"whisper","output":"/etc/passwd"}"#
             )
             .is_err());
+            assert!(serde_json::from_str::<Submission>(
+                r#"{"url":"x","language":"fr","mode":"whisper","diarization":"bad"}"#
+            )
+            .is_err());
+            assert!(serde_json::from_str::<Submission>(
+                r#"{"url":"x","language":"fr","mode":"whisper","diarization":"simple","diarization_device":"cpu"}"#
+            ).is_err());
+            assert!(!serde_json::from_str::<Submission>(
+                r#"{"url":"x","language":"fr","mode":"whisper"}"#
+            )
+            .unwrap()
+            .diarization
+            .enabled());
             assert!(!valid_language("--help"));
         }
     }
